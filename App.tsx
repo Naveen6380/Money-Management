@@ -52,6 +52,7 @@ function Progress({ ratio, color, motion, label, hero = false }: {
   }, [motion, target, value]);
   return <View accessibilityRole="progressbar" accessibilityLabel={label}
     accessibilityValue={{ min: 0, max: 100, now: Math.round(target * 100) }}
+    aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(target * 100)}
     style={[styles.track, hero && styles.heroTrack]}>
     <Animated.View style={[styles.progress, { width: value.interpolate({
       inputRange: [0, 1], outputRange: ['0%', '100%'],

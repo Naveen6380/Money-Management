@@ -47,6 +47,8 @@ function Dashboard() {
   const [income, setIncome] = useState('');
   const [budget, setBudget] = useState('');
   const [limits, setLimits] = useState<Partial<Record<Category, string>>>({});
+  const [customCategories, setCustomCategories] = useState<Category[]>([]);
+  const [categoryName, setCategoryName] = useState('');
   const [editing, setEditing] = useState<Expense>();
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState<Category>('Transportation');
@@ -84,6 +86,7 @@ function Dashboard() {
   }, []);
 
   const visible = sample ? demoLedger : ledger;
+  const availableCategories = [...categories, ...(visible.customCategories ?? [])];
   const plan = visible.plans[month] ?? emptyPlan;
   const expenses = visible.expenses.filter(item => item.date.startsWith(month + '-'))
     .sort((left, right) => right.date.localeCompare(left.date));
@@ -121,7 +124,9 @@ function Dashboard() {
   function openPlan() {
     setIncome(inputMoney(visible.plans[month]?.income));
     setBudget(inputMoney(visible.plans[month]?.budget));
-    setLimits(Object.fromEntries(categories.map(key => [key, inputMoney(visible.plans[month]?.limits[key])])));
+    setLimits(Object.fromEntries(availableCategories.map(key => [key, inputMoney(visible.plans[month]?.limits[key])])));
+    setCustomCategories(visible.customCategories ?? []);
+    setCategoryName('');
     show('plan');
   }
 
@@ -132,7 +137,32 @@ function Dashboard() {
     setCategory(item?.category ?? 'Transportation');
     setDate(item?.date ?? (today.startsWith(month + '-') ? today : month + '-01'));
     setNote(item?.note ?? '');
+    setCustomCategories(visible.customCategories ?? []);
+    setCategoryName('');
     show('expense');
+  }
+
+  function newCategories(name: string) {
+    const normalized = name.trim().replace(/\s+/g, ' ');
+    if (!normalized) return customCategories;
+    if (normalized.length > 30 || Object.hasOwn(Object.prototype, normalized)) {
+      setError('Enter a category name up to 30 characters.');
+      return null;
+    }
+    if ([...categories, ...customCategories].some(key => key.toLowerCase() === normalized.toLowerCase())) {
+      setError('That category already exists.');
+      return null;
+    }
+    return [...customCategories, normalized];
+  }
+
+  function addCategory() {
+    const next = newCategories(categoryName);
+    if (!next) return;
+    setCustomCategories(next);
+    if (panel === 'expense') setCategory(next[next.length - 1]);
+    setCategoryName('');
+    setError('');
   }
 
   function savePlan() {
@@ -142,8 +172,10 @@ function Dashboard() {
       setError('Enter a valid monthly income and a spending budget above ₹0.');
       return;
     }
+    const nextCategories = newCategories(categoryName);
+    if (!nextCategories) return;
     const parsedLimits: typeof plan.limits = {};
-    for (const key of categories) {
+    for (const key of [...categories, ...nextCategories]) {
       const value = limits[key]?.trim();
       if (!value) continue;
       const parsed = parseMoney(value);
@@ -153,16 +185,20 @@ function Dashboard() {
       }
       parsedLimits[key] = parsed;
     }
-    void save({ ...visible, plans: { ...visible.plans, [month]: { income: monthlyIncome, budget: monthlyBudget, limits: parsedLimits } } });
+    void save({ ...visible, customCategories: nextCategories,
+      plans: { ...visible.plans, [month]: { income: monthlyIncome, budget: monthlyBudget, limits: parsedLimits } } });
   }
 
   async function saveExpense() {
     const parsed = parseMoney(amount);
     if (!parsed) return setError('Enter an amount above ₹0 with up to two decimal places.');
     if (!validDate(date) || !date.startsWith(month + '-')) return setError('Use a valid date in ' + monthLabel + ' in YYYY-MM-DD format.');
-    const item = { id: editing?.id ?? Date.now().toString(36) + Math.random().toString(36).slice(2), amount: parsed, category, date, note: note.trim() };
+    const nextCategories = newCategories(categoryName);
+    if (!nextCategories) return;
+    const selectedCategory = categoryName.trim() ? nextCategories[nextCategories.length - 1] : category;
+    const item = { id: editing?.id ?? Date.now().toString(36) + Math.random().toString(36).slice(2), amount: parsed, category: selectedCategory, date, note: note.trim() };
     const next = editing ? visible.expenses.map(previous => previous.id === editing.id ? item : previous) : [...visible.expenses, item];
-    await save({ ...visible, expenses: next });
+    await save({ ...visible, customCategories: nextCategories, expenses: next });
   }
 
   return <SafeAreaView style={styles.screen}>
@@ -203,17 +239,17 @@ function Dashboard() {
             {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
             <View style={styles.card}>
               <Text style={styles.heading}>Category limits</Text>
-              {categories.map(key => {
+              {availableCategories.map(key => {
                 const total = expenses.filter(item => item.category === key).reduce((sum, item) => sum + item.amount, 0);
                 const limit = plan.limits[key];
                 const over = limit !== undefined && total > limit;
                 return <View key={key} style={styles.category}>
                   <View style={styles.row}>
-                    <View style={styles.brand}><View style={[styles.dot, { backgroundColor: marks[key] }]} /><Text style={styles.label}>{key}</Text></View>
+                    <View style={styles.categoryName}><View style={[styles.dot, { backgroundColor: marks[key] ?? colors.green }]} /><Text style={[styles.label, styles.wrap]}>{key}</Text></View>
                     <Text style={[styles.body, over && styles.error]}>{money(total)}{limit === undefined ? '' : ' / ' + money(limit)}</Text>
                   </View>
                   {limit !== undefined ? <>
-                    <View style={styles.track}><View style={[styles.progress, { width: `${Math.min(total / limit, 1) * 100}%`, backgroundColor: over ? colors.red : marks[key] }]} /></View>
+                    <View style={styles.track}><View style={[styles.progress, { width: `${Math.min(total / limit, 1) * 100}%`, backgroundColor: over ? colors.red : marks[key] ?? colors.green }]} /></View>
                     <Text style={[styles.small, over && styles.error]}>{money(Math.abs(limit - total))} {over ? 'over limit' : 'left'}</Text>
                   </> : <Text style={styles.small}>No limit set</Text>}
                 </View>;
@@ -243,16 +279,20 @@ function Dashboard() {
                 <Field label="Monthly income (₹)" value={income} onChange={setIncome} numeric />
                 <Field label="Spending budget (₹)" value={budget} onChange={setBudget} numeric />
                 <Text style={styles.heading}>Category limits</Text>
-                {categories.map(key => <Field key={key} label={key + ' limit (₹)'} value={limits[key] ?? ''}
+                {[...categories, ...customCategories].map(key => <Field key={key} label={key + ' limit (₹)'} value={limits[key] ?? ''}
                   onChange={value => setLimits(previous => ({ ...previous, [key]: value }))} numeric placeholder="Optional" />)}
+                <Field label="New category name" value={categoryName} onChange={setCategoryName} placeholder="e.g. School fees" />
+                <Action label="+ Add category" secondary disabled={!categoryName.trim() || busy} onPress={addCategory} />
               </> : <>
                 <Field label="Amount (₹)" value={amount} onChange={setAmount} numeric />
                 <Text style={styles.label}>Category</Text>
-                <View style={styles.buttons}>{categories.map(key => <Pressable key={key} accessibilityRole="button"
+                <View style={styles.buttons}>{[...categories, ...customCategories].map(key => <Pressable key={key} accessibilityRole="button"
                   accessibilityState={{ selected: key === category }} onPress={() => setCategory(key)}
                   style={[styles.chip, key === category && styles.selected]}>
                   <Text style={styles.label}>{key}</Text>
                 </Pressable>)}</View>
+                <Field label="New category name" value={categoryName} onChange={setCategoryName} placeholder="e.g. School fees" />
+                <Action label="+ Add category" secondary disabled={!categoryName.trim() || busy} onPress={addCategory} />
                 <Field label="Date (YYYY-MM-DD)" value={date} onChange={setDate} />
                 <Field label="Note" value={note} onChange={setNote} placeholder="Optional" />
               </>}
@@ -306,6 +346,8 @@ const styles = StyleSheet.create({
   faded: { opacity: 0.65 },
   card: { backgroundColor: '#fff', borderRadius: 19, padding: 16, gap: 14, borderWidth: 1, borderColor: colors.border },
   category: { gap: 5 },
+  categoryName: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  wrap: { flexShrink: 1 },
   dot: { width: 9, height: 9, borderRadius: 5 },
   track: { height: 6, backgroundColor: colors.paper, borderRadius: 4, overflow: 'hidden' },
   progress: { height: '100%', borderRadius: 4 },

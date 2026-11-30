@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, Animated, Easing, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { categories, Category, emptyLedger, emptyPlan, Expense, Ledger, localDate, moveMonth, parseMoney, sampleLedger, validDate } from './budget';
 
@@ -31,7 +31,36 @@ function Field({ label, value, onChange, numeric = false, placeholder }: {
   </View>;
 }
 
+function Progress({ ratio, color, motion, label, hero = false }: {
+  ratio: number; color: string; motion: boolean; label: string; hero?: boolean;
+}) {
+  const target = Math.min(1, ratio);
+  const [value] = useState(() => new Animated.Value(motion ? 0 : target));
+  useEffect(() => {
+    if (!motion) {
+      value.setValue(target);
+      return;
+    }
+    const animation = Animated.timing(value, {
+      toValue: target,
+      duration: 460,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [motion, target, value]);
+  return <View accessibilityRole="progressbar" accessibilityLabel={label}
+    accessibilityValue={{ min: 0, max: 100, now: Math.round(target * 100) }}
+    style={[styles.track, hero && styles.heroTrack]}>
+    <Animated.View style={[styles.progress, { width: value.interpolate({
+      inputRange: [0, 1], outputRange: ['0%', '100%'],
+    }), backgroundColor: color }]} />
+  </View>;
+}
+
 function Dashboard() {
+  const { width } = useWindowDimensions();
   const [ledger, setLedger] = useState<Ledger>(emptyLedger);
   const [sample, setSample] = useState(false);
   const [demoLedger, setDemoLedger] = useState<Ledger>(emptyLedger);
@@ -73,7 +102,9 @@ function Dashboard() {
   useEffect(() => {
     transition.setValue(motion ? 0 : 1);
     if (!motion) return;
-    const animation = Animated.timing(transition, { toValue: 1, duration: 230, useNativeDriver: Platform.OS !== 'web' });
+    const animation = Animated.timing(transition, {
+      toValue: 1, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: Platform.OS !== 'web',
+    });
     animation.start();
     return () => animation.stop();
   }, [month, panel, sample, motion, transition]);
@@ -225,8 +256,15 @@ function Dashboard() {
               </View>
             </View>
             <View style={styles.hero}>
+              <View pointerEvents="none" style={styles.halo} />
+              <View pointerEvents="none" style={[styles.halo, styles.innerHalo]} />
               <Text style={styles.heroLabel}>{plan.budget === 0 ? 'Spent this month' : spent > plan.budget ? 'Over monthly budget' : 'Monthly budget left'}</Text>
               <Text style={styles.heroAmount}>{money(plan.budget ? Math.abs(plan.budget - spent) : spent)}</Text>
+              {plan.budget > 0 && <View style={styles.heroUsage}>
+                <Text style={styles.heroLabel}>{Math.round(spent / plan.budget * 100)}% of budget used</Text>
+                <Progress ratio={spent / plan.budget} motion={motion} label="Monthly budget used"
+                  color={spent > plan.budget ? '#ffae9f' : '#a4efbf'} hero />
+              </View>}
               <View style={styles.heroDetails}>
                 {[['Income', plan.income], ['Spent', spent], ['Budget', plan.budget]].map(([label, value]) =>
                   <View key={label} style={styles.metric}><Text style={styles.heroLabel}>{label}</Text><Text style={styles.metricAmount}>{money(Number(value))}</Text></View>
@@ -235,9 +273,13 @@ function Dashboard() {
             </View>
             {sample && <Text style={styles.body}>Sample data. Edits here are temporary.</Text>}
             {!sample && !plan.budget && !expenses.length && <Text style={styles.body}>Set a monthly plan to track your budget, or try Sample data first.</Text>}
-            <View style={styles.buttons}><Action label="+ Add expense" onPress={() => openExpense()} /><Action label="Monthly plan" secondary onPress={openPlan} /></View>
+            <View style={styles.primaryActions}>
+              <View style={styles.mainAction}><Action label="+ Add expense" onPress={() => openExpense()} /></View>
+              <Action label="Monthly plan" secondary onPress={openPlan} />
+            </View>
             {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
-            <View style={styles.card}>
+            <View style={[styles.summaryCards, width >= 760 && styles.summaryColumns]}>
+            <View style={[styles.card, width >= 760 && styles.summaryCard]}>
               <Text style={styles.heading}>Category limits</Text>
               {availableCategories.map(key => {
                 const total = expenses.filter(item => item.category === key).reduce((sum, item) => sum + item.amount, 0);
@@ -249,24 +291,29 @@ function Dashboard() {
                     <Text style={[styles.body, over && styles.error]}>{money(total)}{limit === undefined ? '' : ' / ' + money(limit)}</Text>
                   </View>
                   {limit !== undefined ? <>
-                    <View style={styles.track}><View style={[styles.progress, { width: `${Math.min(total / limit, 1) * 100}%`, backgroundColor: over ? colors.red : marks[key] ?? colors.green }]} /></View>
+                    <Progress ratio={total / limit} motion={motion} label={key + ' budget used'}
+                      color={over ? colors.red : marks[key] ?? colors.green} />
                     <Text style={[styles.small, over && styles.error]}>{money(Math.abs(limit - total))} {over ? 'over limit' : 'left'}</Text>
                   </> : <Text style={styles.small}>No limit set</Text>}
                 </View>;
               })}
             </View>
-            <View style={styles.card}>
-              <Text style={styles.heading}>Expenses</Text>
+            <View style={[styles.card, width >= 760 && styles.summaryCard]}>
+              <View style={styles.row}><Text style={styles.heading}>Expenses</Text>
+                {!!expenses.length && <Text style={styles.label}>{expenses.length} {expenses.length === 1 ? 'entry' : 'entries'}</Text>}
+              </View>
               {!expenses.length && <Text style={styles.body}>No expenses recorded this month.</Text>}
               {expenses.map(item => <Pressable key={item.id} accessibilityRole="button"
                 accessibilityLabel={'Edit expense ' + (item.note || item.category)}
-                onPress={() => openExpense(item)} style={[styles.row, styles.expense]}>
+                onPress={() => openExpense(item)} style={({ pressed }) => [styles.row, styles.expense, pressed && styles.expensePressed]}>
+                <View style={styles.expenseIcon}><Text style={styles.expenseInitial}>{item.category.charAt(0).toUpperCase()}</Text></View>
                 <View style={styles.expenseDescription}>
                   <Text style={styles.label}>{item.note || item.category}</Text>
                   <Text style={styles.small}>{item.category} · {item.date}</Text>
                 </View>
                 <Text style={styles.label}>{money(item.amount)}</Text>
               </Pressable>)}
+            </View>
             </View>
           </> : <>
             <View style={styles.row}>
@@ -316,7 +363,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.paper },
   fill: { flex: 1 },
   scroll: { paddingHorizontal: 18, paddingTop: 20, paddingBottom: 44 },
-  content: { width: '100%', maxWidth: 620, alignSelf: 'center', gap: 16 },
+  content: { width: '100%', maxWidth: 880, alignSelf: 'center', gap: 18 },
   panel: { gap: 16 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   header: { marginBottom: 6 },
@@ -329,29 +376,41 @@ const styles = StyleSheet.create({
   body: { color: colors.muted, fontSize: 16, lineHeight: 23 },
   label: { fontSize: 14, fontWeight: '700', color: colors.ink },
   small: { fontSize: 12, color: colors.muted },
-  hero: { backgroundColor: colors.dark, borderRadius: 24, padding: 22, gap: 8 },
+  hero: { backgroundColor: '#102f28', borderRadius: 28, padding: 22, gap: 8, overflow: 'hidden' },
+  halo: { position: 'absolute', top: -95, right: -64, width: 245, height: 245, borderRadius: 123, borderWidth: 24, borderColor: '#214a3e' },
+  innerHalo: { top: -72, right: -41, width: 199, height: 199, borderRadius: 100, borderWidth: 10, borderColor: '#2d5848' },
+  heroUsage: { gap: 7, marginTop: 7 },
   heroLabel: { color: colors.mint, fontSize: 13, fontWeight: '600' },
-  heroAmount: { color: '#fff', fontSize: 43, letterSpacing: -1.6, fontWeight: '800' },
+  heroAmount: { color: '#fff', fontSize: 46, letterSpacing: -1.8, fontWeight: '800', fontVariant: ['tabular-nums'] },
   heroDetails: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 9, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#406958' },
   metric: { flexGrow: 1, minWidth: 70, gap: 3 },
   metricAmount: { color: '#fff', fontSize: 16, fontWeight: '700' },
   notice: { color: colors.green, backgroundColor: colors.mint, padding: 12, borderRadius: 12, fontSize: 14, fontWeight: '700' },
   buttons: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  primaryActions: { flexDirection: 'row', gap: 10 },
+  mainAction: { flex: 1 },
   arrow: { borderWidth: 1, borderColor: colors.border, borderRadius: 12, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   arrowText: { fontSize: 26, color: colors.ink, lineHeight: 30 },
-  action: { minHeight: 44, borderRadius: 12, paddingHorizontal: 14, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.green },
+  action: { minHeight: 48, borderRadius: 14, paddingHorizontal: 15, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.green },
   secondary: { borderWidth: 1, borderColor: colors.border, backgroundColor: '#fff' },
   actionText: { color: '#fff', fontWeight: '700', fontSize: 14 },
   secondaryText: { color: colors.ink },
   faded: { opacity: 0.65 },
-  card: { backgroundColor: '#fff', borderRadius: 19, padding: 16, gap: 14, borderWidth: 1, borderColor: colors.border },
+  card: { backgroundColor: '#fff', borderRadius: 22, padding: 17, gap: 15, borderWidth: 1, borderColor: colors.border },
+  summaryCards: { gap: 14 },
+  summaryColumns: { flexDirection: 'row', alignItems: 'flex-start' },
+  summaryCard: { flex: 1, minWidth: 0 },
   category: { gap: 5 },
   categoryName: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
   wrap: { flexShrink: 1 },
   dot: { width: 9, height: 9, borderRadius: 5 },
-  track: { height: 6, backgroundColor: colors.paper, borderRadius: 4, overflow: 'hidden' },
-  progress: { height: '100%', borderRadius: 4 },
-  expense: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 10, minHeight: 44 },
+  track: { height: 7, backgroundColor: colors.paper, borderRadius: 5, overflow: 'hidden' },
+  heroTrack: { backgroundColor: '#406958' },
+  progress: { height: '100%', borderRadius: 5 },
+  expense: { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 9, minHeight: 48 },
+  expensePressed: { backgroundColor: colors.paper },
+  expenseIcon: { width: 36, height: 36, borderRadius: 12, backgroundColor: colors.paper, alignItems: 'center', justifyContent: 'center' },
+  expenseInitial: { color: colors.green, fontWeight: '800' },
   expenseDescription: { flex: 1, gap: 4 },
   field: { gap: 6 },
   input: { color: colors.ink, backgroundColor: colors.paper, borderWidth: 1, borderColor: colors.border, padding: 11, minHeight: 46, borderRadius: 11, fontSize: 16 },

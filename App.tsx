@@ -1,20 +1,319 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+import { type ComponentRef, useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, Animated, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { categories, Category, emptyLedger, emptyPlan, Expense, Ledger, localDate, moveMonth, parseMoney, sampleLedger, validDate } from './budget';
+
+const storageKey = 'money-management:ledger:v1';
+const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 });
+const money = (paise: number) => currency.format(paise / 100);
+const inputMoney = (paise?: number) => paise === undefined ? '' : String(paise / 100);
+const colors = { ink: '#142922', muted: '#4c655c', paper: '#f2f6ef', border: '#d6e3d9', green: '#16634d', dark: '#143d31', mint: '#d7f7df', red: '#a12e34' };
+const marks: Record<Category, string> = { Transportation: '#328971', Food: '#d8923b', Bills: '#657cd0', Shopping: '#ad6596', Other: '#667b72' };
+
+function Action({ label, onPress, secondary = false, disabled = false }: {
+  label: string; onPress: () => void; secondary?: boolean; disabled?: boolean;
+}) {
+  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.action, secondary && styles.secondary, (pressed || disabled) && styles.faded]}>
+    <Text style={[styles.actionText, secondary && styles.secondaryText]}>{label}</Text>
+  </Pressable>;
+}
+
+function Field({ label, value, onChange, numeric = false, placeholder }: {
+  label: string; value: string; onChange: (value: string) => void; numeric?: boolean; placeholder?: string;
+}) {
+  return <View style={styles.field}>
+    <Text style={styles.label}>{label}</Text>
+    <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} placeholder={placeholder}
+      placeholderTextColor={colors.muted} keyboardType={numeric ? 'decimal-pad' : 'default'} style={styles.input} />
+  </View>;
+}
+
+function Dashboard() {
+  const [ledger, setLedger] = useState<Ledger>(emptyLedger);
+  const [sample, setSample] = useState(false);
+  const [demoLedger, setDemoLedger] = useState<Ledger>(emptyLedger);
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const [month, setMonth] = useState(() => localDate().slice(0, 7));
+  const [panel, setPanel] = useState<'overview' | 'plan' | 'expense'>('overview');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [motion, setMotion] = useState(false);
+  const [transition] = useState(() => new Animated.Value(1));
+  const [income, setIncome] = useState('');
+  const [budget, setBudget] = useState('');
+  const [limits, setLimits] = useState<Partial<Record<Category, string>>>({});
+  const [editing, setEditing] = useState<Expense>();
+  const [amount, setAmount] = useState('');
+  const [category, setCategory] = useState<Category>('Transportation');
+  const [date, setDate] = useState('');
+  const [note, setNote] = useState('');
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') {
+      const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
+      const update = () => setMotion(!preference.matches);
+      update();
+      preference.addEventListener('change', update);
+      return () => preference.removeEventListener('change', update);
+    }
+    let active = true;
+    AccessibilityInfo.isReduceMotionEnabled().then(reduced => { if (active) setMotion(!reduced); });
+    const listener = AccessibilityInfo.addEventListener('reduceMotionChanged', reduced => setMotion(!reduced));
+    return () => { active = false; listener.remove(); };
+  }, []);
+
+  useEffect(() => {
+    transition.setValue(motion ? 0 : 1);
+    if (!motion) return;
+    const animation = Animated.timing(transition, { toValue: 1, duration: 230, useNativeDriver: Platform.OS !== 'web' });
+    animation.start();
+    return () => animation.stop();
+  }, [month, panel, sample, motion, transition]);
+
+  useEffect(() => {
+    AsyncStorage.getItem(storageKey).then(saved => {
+      if (saved) setLedger(JSON.parse(saved));
+      setReady(true);
+    }).catch(() => setError('Could not load your saved expenses. Reopen the app to try again.'));
+  }, []);
+
+  const visible = sample ? demoLedger : ledger;
+  const plan = visible.plans[month] ?? emptyPlan;
+  const expenses = visible.expenses.filter(item => item.date.startsWith(month + '-'))
+    .sort((left, right) => right.date.localeCompare(left.date));
+  const spent = expenses.reduce((total, item) => total + item.amount, 0);
+  const monthLabel = new Date(month + '-01T12:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+
+  function show(next: typeof panel) {
+    setError('');
+    setNotice('');
+    setPanel(next);
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }
+
+  async function save(next: Ledger) {
+    if (saving.current) return;
+    saving.current = true;
+    setBusy(true);
+    try {
+      if (sample) {
+        setDemoLedger(next);
+      } else {
+        await AsyncStorage.setItem(storageKey, JSON.stringify(next));
+        setLedger(next);
+      }
+      show('overview');
+      setNotice(panel === 'plan' ? 'Monthly plan saved.' : editing ? 'Expense updated.' : 'Expense added.');
+    } catch {
+      setError('Could not save your changes. Please try again.');
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
+
+  function openPlan() {
+    setIncome(inputMoney(visible.plans[month]?.income));
+    setBudget(inputMoney(visible.plans[month]?.budget));
+    setLimits(Object.fromEntries(categories.map(key => [key, inputMoney(visible.plans[month]?.limits[key])])));
+    show('plan');
+  }
+
+  function openExpense(item?: Expense) {
+    const today = localDate();
+    setEditing(item);
+    setAmount(inputMoney(item?.amount));
+    setCategory(item?.category ?? 'Transportation');
+    setDate(item?.date ?? (today.startsWith(month + '-') ? today : month + '-01'));
+    setNote(item?.note ?? '');
+    show('expense');
+  }
+
+  function savePlan() {
+    const monthlyIncome = parseMoney(income);
+    const monthlyBudget = parseMoney(budget);
+    if (monthlyIncome === null || monthlyBudget === null || monthlyBudget <= 0) {
+      setError('Enter a valid monthly income and a spending budget above ₹0.');
+      return;
+    }
+    const parsedLimits: typeof plan.limits = {};
+    for (const key of categories) {
+      const value = limits[key]?.trim();
+      if (!value) continue;
+      const parsed = parseMoney(value);
+      if (parsed === null || parsed <= 0) {
+        setError('Enter a limit above ₹0 for ' + key + ', or leave it blank.');
+        return;
+      }
+      parsedLimits[key] = parsed;
+    }
+    void save({ ...visible, plans: { ...visible.plans, [month]: { income: monthlyIncome, budget: monthlyBudget, limits: parsedLimits } } });
+  }
+
+  async function saveExpense() {
+    const parsed = parseMoney(amount);
+    if (!parsed) return setError('Enter an amount above ₹0 with up to two decimal places.');
+    if (!validDate(date) || !date.startsWith(month + '-')) return setError('Use a valid date in ' + monthLabel + ' in YYYY-MM-DD format.');
+    const item = { id: editing?.id ?? Date.now().toString(36) + Math.random().toString(36).slice(2), amount: parsed, category, date, note: note.trim() };
+    const next = editing ? visible.expenses.map(previous => previous.id === editing.id ? item : previous) : [...visible.expenses, item];
+    await save({ ...visible, expenses: next });
+  }
+
+  return <SafeAreaView style={styles.screen}>
+    <StatusBar style="dark" />
+    <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
+        <View style={styles.content}>
+          <View style={[styles.row, styles.header]}>
+            <View style={[styles.row, styles.brand]}><View style={styles.logo}><Text style={styles.logoText}>₹</Text></View><Text style={styles.name}>Monthwise</Text></View>
+            {ready && panel === 'overview' && <Action label={sample ? 'My ledger' : 'Sample data'} secondary onPress={() => {
+              if (!sample) setDemoLedger(sampleLedger(month));
+              setNotice('');
+              setSample(!sample);
+            }} />}
+          </View>
+          <Animated.View style={[styles.panel, { opacity: transition.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1] }),
+            transform: [{ translateY: transition.interpolate({ inputRange: [0, 1], outputRange: [7, 0] }) }] }]}>
+          {!ready ? <Text style={styles.body}>{error || 'Loading your ledger…'}</Text> : panel === 'overview' ? <>
+            <View style={styles.row}>
+              <Text style={styles.title}>{monthLabel}</Text>
+              <View style={styles.buttons}>
+                <Pressable accessibilityLabel="Previous month" accessibilityRole="button" style={styles.arrow} onPress={() => { setNotice(''); setMonth(moveMonth(month, -1)); }}><Text style={styles.arrowText}>‹</Text></Pressable>
+                <Pressable accessibilityLabel="Next month" accessibilityRole="button" style={styles.arrow} onPress={() => { setNotice(''); setMonth(moveMonth(month, 1)); }}><Text style={styles.arrowText}>›</Text></Pressable>
+              </View>
+            </View>
+            <View style={styles.hero}>
+              <Text style={styles.heroLabel}>{plan.budget === 0 ? 'Spent this month' : spent > plan.budget ? 'Over monthly budget' : 'Monthly budget left'}</Text>
+              <Text style={styles.heroAmount}>{money(plan.budget ? Math.abs(plan.budget - spent) : spent)}</Text>
+              <View style={styles.heroDetails}>
+                {[['Income', plan.income], ['Spent', spent], ['Budget', plan.budget]].map(([label, value]) =>
+                  <View key={label} style={styles.metric}><Text style={styles.heroLabel}>{label}</Text><Text style={styles.metricAmount}>{money(Number(value))}</Text></View>
+                )}
+              </View>
+            </View>
+            {sample && <Text style={styles.body}>Sample data. Edits here are temporary.</Text>}
+            {!sample && !plan.budget && !expenses.length && <Text style={styles.body}>Set a monthly plan to track your budget, or try Sample data first.</Text>}
+            <View style={styles.buttons}><Action label="+ Add expense" onPress={() => openExpense()} /><Action label="Monthly plan" secondary onPress={openPlan} /></View>
+            {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
+            <View style={styles.card}>
+              <Text style={styles.heading}>Category limits</Text>
+              {categories.map(key => {
+                const total = expenses.filter(item => item.category === key).reduce((sum, item) => sum + item.amount, 0);
+                const limit = plan.limits[key];
+                const over = limit !== undefined && total > limit;
+                return <View key={key} style={styles.category}>
+                  <View style={styles.row}>
+                    <View style={styles.brand}><View style={[styles.dot, { backgroundColor: marks[key] }]} /><Text style={styles.label}>{key}</Text></View>
+                    <Text style={[styles.body, over && styles.error]}>{money(total)}{limit === undefined ? '' : ' / ' + money(limit)}</Text>
+                  </View>
+                  {limit !== undefined ? <>
+                    <View style={styles.track}><View style={[styles.progress, { width: `${Math.min(total / limit, 1) * 100}%`, backgroundColor: over ? colors.red : marks[key] }]} /></View>
+                    <Text style={[styles.small, over && styles.error]}>{money(Math.abs(limit - total))} {over ? 'over limit' : 'left'}</Text>
+                  </> : <Text style={styles.small}>No limit set</Text>}
+                </View>;
+              })}
+            </View>
+            <View style={styles.card}>
+              <Text style={styles.heading}>Expenses</Text>
+              {!expenses.length && <Text style={styles.body}>No expenses recorded this month.</Text>}
+              {expenses.map(item => <Pressable key={item.id} accessibilityRole="button"
+                accessibilityLabel={'Edit expense ' + (item.note || item.category)}
+                onPress={() => openExpense(item)} style={[styles.row, styles.expense]}>
+                <View style={styles.expenseDescription}>
+                  <Text style={styles.label}>{item.note || item.category}</Text>
+                  <Text style={styles.small}>{item.category} · {item.date}</Text>
+                </View>
+                <Text style={styles.label}>{money(item.amount)}</Text>
+              </Pressable>)}
+            </View>
+          </> : <>
+            <View style={styles.row}>
+              <Text style={styles.title}>{panel === 'plan' ? 'Monthly plan' : editing ? 'Edit expense' : 'Add expense'}</Text>
+              <Action label="Cancel" secondary disabled={busy} onPress={() => show('overview')} />
+            </View>
+            <Text style={styles.body}>{monthLabel}</Text>
+            <View style={styles.card}>
+              {panel === 'plan' ? <>
+                <Field label="Monthly income (₹)" value={income} onChange={setIncome} numeric />
+                <Field label="Spending budget (₹)" value={budget} onChange={setBudget} numeric />
+                <Text style={styles.heading}>Category limits</Text>
+                {categories.map(key => <Field key={key} label={key + ' limit (₹)'} value={limits[key] ?? ''}
+                  onChange={value => setLimits(previous => ({ ...previous, [key]: value }))} numeric placeholder="Optional" />)}
+              </> : <>
+                <Field label="Amount (₹)" value={amount} onChange={setAmount} numeric />
+                <Text style={styles.label}>Category</Text>
+                <View style={styles.buttons}>{categories.map(key => <Pressable key={key} accessibilityRole="button"
+                  accessibilityState={{ selected: key === category }} onPress={() => setCategory(key)}
+                  style={[styles.chip, key === category && styles.selected]}>
+                  <Text style={styles.label}>{key}</Text>
+                </Pressable>)}</View>
+                <Field label="Date (YYYY-MM-DD)" value={date} onChange={setDate} />
+                <Field label="Note" value={note} onChange={setNote} placeholder="Optional" />
+              </>}
+              {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+              <Action label={busy ? 'Saving…' : panel === 'plan' ? 'Save monthly plan' : 'Save expense'}
+                disabled={busy} onPress={panel === 'plan' ? savePlan : saveExpense} />
+            </View>
+          </>}
+          </Animated.View>
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  </SafeAreaView>;
+}
 
 export default function App() {
-  return (
-    <View style={styles.container}>
-      <Text>Open up App.tsx to start working on your app!</Text>
-      <StatusBar style="auto" />
-    </View>
-  );
+  return <SafeAreaProvider><Dashboard /></SafeAreaProvider>;
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  screen: { flex: 1, backgroundColor: colors.paper },
+  fill: { flex: 1 },
+  scroll: { paddingHorizontal: 18, paddingTop: 20, paddingBottom: 44 },
+  content: { width: '100%', maxWidth: 620, alignSelf: 'center', gap: 16 },
+  panel: { gap: 16 },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  header: { marginBottom: 6 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  logo: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 11, backgroundColor: colors.dark },
+  logoText: { color: colors.mint, fontWeight: '800', fontSize: 19 },
+  name: { fontSize: 19, fontWeight: '800', color: colors.ink },
+  title: { flexShrink: 1, fontSize: 28, fontWeight: '800', letterSpacing: -0.6, color: colors.ink },
+  heading: { fontSize: 19, fontWeight: '800', color: colors.ink },
+  body: { color: colors.muted, fontSize: 16, lineHeight: 23 },
+  label: { fontSize: 14, fontWeight: '700', color: colors.ink },
+  small: { fontSize: 12, color: colors.muted },
+  hero: { backgroundColor: colors.dark, borderRadius: 24, padding: 22, gap: 8 },
+  heroLabel: { color: colors.mint, fontSize: 13, fontWeight: '600' },
+  heroAmount: { color: '#fff', fontSize: 43, letterSpacing: -1.6, fontWeight: '800' },
+  heroDetails: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 9, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#406958' },
+  metric: { flexGrow: 1, minWidth: 70, gap: 3 },
+  metricAmount: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  notice: { color: colors.green, backgroundColor: colors.mint, padding: 12, borderRadius: 12, fontSize: 14, fontWeight: '700' },
+  buttons: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  arrow: { borderWidth: 1, borderColor: colors.border, borderRadius: 12, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  arrowText: { fontSize: 26, color: colors.ink, lineHeight: 30 },
+  action: { minHeight: 44, borderRadius: 12, paddingHorizontal: 14, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.green },
+  secondary: { borderWidth: 1, borderColor: colors.border, backgroundColor: '#fff' },
+  actionText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  secondaryText: { color: colors.ink },
+  faded: { opacity: 0.65 },
+  card: { backgroundColor: '#fff', borderRadius: 19, padding: 16, gap: 14, borderWidth: 1, borderColor: colors.border },
+  category: { gap: 5 },
+  dot: { width: 9, height: 9, borderRadius: 5 },
+  track: { height: 6, backgroundColor: colors.paper, borderRadius: 4, overflow: 'hidden' },
+  progress: { height: '100%', borderRadius: 4 },
+  expense: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 10, minHeight: 44 },
+  expenseDescription: { flex: 1, gap: 4 },
+  field: { gap: 6 },
+  input: { color: colors.ink, backgroundColor: colors.paper, borderWidth: 1, borderColor: colors.border, padding: 11, minHeight: 46, borderRadius: 11, fontSize: 16 },
+  chip: { borderWidth: 1, borderColor: colors.border, borderRadius: 12, minHeight: 44, paddingHorizontal: 11, justifyContent: 'center' },
+  selected: { backgroundColor: colors.mint, borderColor: colors.green },
+  error: { color: colors.red, fontWeight: '700' },
 });

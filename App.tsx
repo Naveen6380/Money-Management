@@ -1,11 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
-import { type ComponentRef, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, Easing, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, Animated, BackHandler, Easing, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { categories, Category, emptyLedger, emptyPlan, Expense, Goal, Ledger, localDate, moveMonth, parseMoney, validDate } from './budget';
 
-import { Account, createAccount, getAccount, saveAccount, verifyAccount } from './account';
+import { Account, clearSession, createAccount, getAccount, hasSession, rememberSession, saveAccount, verifyAccount } from './account';
 
 const storageKey = 'money-management:ledger:v1';
 const createExpenseId = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -71,7 +71,7 @@ function Progress({ ratio, color, motion, label, hero = false, emoji, previousRa
   </View>;
 }
 
-function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate: (account: Account) => void; onLogout: () => void }) {
+function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate: (account: Account) => void; onLogout: () => Promise<void> }) {
   const { width } = useWindowDimensions();
   const [ledger, setLedger] = useState<Ledger>(emptyLedger);
   const [ready, setReady] = useState(false);
@@ -91,7 +91,10 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
   const [depositMonth, setDepositMonth] = useState('');
   const [depositAmount, setDepositAmount] = useState('');
   const [profileName, setProfileName] = useState(account.name);
-  const [panel, setPanel] = useState<'overview' | 'plan' | 'expense' | 'emoji' | 'profile' | 'settings' | 'history' | 'historyMonth' | 'historyDate' | 'categoryDetail' | 'goals' | 'goalForm' | 'depositForm'>('overview');
+  const [menuOpen, setMenuOpen] = useState(false);
+  type Panel = 'overview' | 'plan' | 'expense' | 'emoji' | 'profile' | 'settings' | 'history' | 'historyMonth' | 'historyDate' | 'categoryDetail' | 'goals' | 'goalForm' | 'depositForm';
+  const [pageStack, setPageStack] = useState<Panel[]>(['overview']);
+  const panel = pageStack[pageStack.length - 1];
   const [emojiCategory, setEmojiCategory] = useState<Category>('Transportation');
   const [emoji, setEmoji] = useState('');
   const [previousExpenses, setPreviousExpenses] = useState<Expense[]>();
@@ -153,13 +156,33 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
   const spent = expenses.reduce((total, item) => total + item.amount, 0);
   const monthLabel = formatMonth(month);
 
-  function show(next: typeof panel) {
+  const resetPageFeedback = useCallback(() => {
     setPreviousExpenses(undefined);
     setError('');
     setNotice('');
-    setPanel(next);
     scroll.current?.scrollTo({ y: 0, animated: false });
+  }, []);
+
+  function show(next: Panel) {
+    resetPageFeedback();
+    setPageStack(previous => {
+      const index = previous.lastIndexOf(next);
+      return index >= 0 ? previous.slice(0, index + 1) : [...previous, next];
+    });
   }
+
+  const goBack = useCallback(() => {
+    if (saving.current || busy) return true;
+    if (pageStack.length <= 1) return false;
+    resetPageFeedback();
+    setPageStack(previous => previous.slice(0, -1));
+    return true;
+  }, [busy, pageStack.length, resetPageFeedback]);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', goBack);
+    return () => subscription.remove();
+  }, [goBack]);
 
   async function save(next: Ledger, destination: typeof panel = 'overview') {
     if (saving.current) return;
@@ -316,13 +339,28 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
   }
 
   return <SafeAreaView style={styles.screen}>
+    <Modal visible={menuOpen} transparent animationType="none" onRequestClose={() => setMenuOpen(false)}>
+      <SafeAreaView style={styles.menuOverlay}>
+        <Pressable accessibilityLabel="Close menu" accessibilityRole="button" style={StyleSheet.absoluteFill} onPress={() => setMenuOpen(false)} />
+        <View style={styles.menuCard}>
+          {(['History', 'Transactions', 'Goals', 'Profile'] as const).map(label =>
+            <Pressable key={label} accessibilityRole="button" style={styles.menuItem} onPress={() => {
+              setMenuOpen(false);
+              if (label === 'Transactions') openTransactions();
+              else show(label === 'History' ? 'history' : label === 'Goals' ? 'goals' : 'profile');
+            }}><Text style={styles.label}>{label}</Text></Pressable>
+          )}
+        </View>
+      </SafeAreaView>
+    </Modal>
     <StatusBar style="dark" />
     <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
         <View style={styles.content}>
           <View style={[styles.row, styles.header]}>
             <View style={[styles.row, styles.brand]}><View style={styles.logo}><Text style={styles.logoText}>₹</Text></View><Text style={styles.name}>Monthwise</Text></View>
-            {ready && panel === 'overview' && <Action label="Profile" secondary onPress={() => show('profile')} />}
+            {ready && panel === 'overview' && <Pressable accessibilityRole="button" accessibilityLabel="More options"
+              onPress={() => setMenuOpen(true)} style={styles.menuTrigger}><Text style={styles.menuDots}>⋮</Text></Pressable>}
           </View>
           <Animated.View style={[styles.panel, { opacity: transition.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1] }),
             transform: [{ translateY: transition.interpolate({ inputRange: [0, 1], outputRange: [7, 0] }) }] }]}>
@@ -349,11 +387,6 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
             <View style={styles.primaryActions}>
               <View style={styles.mainAction}><Action label="+ Add expense" onPress={() => openExpense()} /></View>
               <Action label="Monthly plan" secondary onPress={openPlan} />
-            </View>
-            <View style={styles.buttons}>
-              <Action label="History" secondary onPress={() => show('history')} />
-              <Action label="Transactions" secondary onPress={() => openTransactions()} />
-              <Action label="Goals" secondary onPress={() => show('goals')} />
             </View>
             {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
             <View style={[styles.summaryCards, width >= 760 && styles.summaryColumns]}>
@@ -426,11 +459,18 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
                 } catch { setError('Could not save your profile. Please try again.'); }
                 finally { saving.current = false; setBusy(false); }
               }} />
-              <Action label="Log out" secondary disabled={busy} onPress={onLogout} />
+              <Action label="Log out" secondary disabled={busy} onPress={async () => {
+                if (saving.current) return;
+                saving.current = true;
+                setBusy(true);
+                try { await onLogout(); }
+                catch { setError('Could not log out. Please try again.'); }
+                finally { saving.current = false; setBusy(false); }
+              }} />
               {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
             </View>
           </> : panel === 'history' ? <>
-            <View style={styles.row}><Text style={styles.title}>History</Text><Action label="Back to profile" secondary onPress={() => show('profile')} /></View>
+            <View style={styles.row}><Text style={styles.title}>History</Text><Action label="Back" secondary onPress={goBack} /></View>
             <View style={styles.card}>
               {!savedMonths.length && <Text style={styles.body}>Your saved months will appear here.</Text>}
               {savedMonths.map(key => <Action key={key} label={formatMonth(key)} secondary onPress={() => { setHistoryMonth(key); show('historyMonth'); }} />)}
@@ -680,7 +720,12 @@ function AccountGate() {
   const submitting = useRef(false);
 
   useEffect(() => {
-    getAccount().then(setAccount).catch(() => setError('Could not open secure storage. Reopen Monthwise to retry.'));
+    getAccount().then(async saved => {
+      const active = saved ? await hasSession(saved) : false;
+      setSignedIn(active);
+      setUsername(saved?.username ?? '');
+      setAccount(saved);
+    }).catch(() => setError('Could not open secure storage. Reopen Monthwise to retry.'));
   }, []);
 
   async function submit() {
@@ -698,11 +743,13 @@ function AccountGate() {
     setBusy(true);
     setError('');
     try {
-      if (!account) setAccount(await createAccount(name.trim(), handle, password));
-      else if (!await verifyAccount(account, handle, password)) {
+      const authenticated = account ?? await createAccount(name.trim(), handle, password);
+      if (account && !await verifyAccount(account, handle, password)) {
         setError('Username or password is incorrect.');
         return;
       }
+      setAccount(authenticated);
+      await rememberSession(authenticated);
       setPassword('');
       setSignedIn(true);
     } catch { setError('Could not complete sign-in. Please try again.'); }
@@ -710,27 +757,28 @@ function AccountGate() {
   }
 
   if (signedIn && account) {
-    return <Dashboard account={account} onUpdate={setAccount} onLogout={() => { setPassword(''); setSignedIn(false); }} />;
+    return <Dashboard account={account} onUpdate={setAccount} onLogout={async () => { await clearSession(); setPassword(''); setSignedIn(false); }} />;
   }
 
   return <SafeAreaView style={styles.screen}>
+    <Text accessible={false} importantForAccessibility="no" pointerEvents="none" style={styles.authWatermark}>₹</Text>
     <StatusBar style="dark" />
     <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
-        <View style={styles.content}>
-          <Text style={styles.title}>Monthwise</Text>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.scroll, styles.authScroll]}>
+        <View style={styles.authContent}>
+          <View style={styles.authBrand}><Text style={styles.authLogo}>₹</Text><Text style={styles.title}>Monthwise</Text></View>
           {account === undefined ? <Text style={styles.body}>{error || 'Opening Monthwise…'}</Text> :
-            <View style={styles.card}>
+            <View style={[styles.card, styles.authCard]}>
               <Text style={styles.heading}>{account ? 'Log in' : 'Create your profile'}</Text>
               {!account && <Field label="Display name" value={name} onChange={setName} />}
               <Text style={styles.label}>Username</Text>
-              <TextInput accessibilityLabel="Username" style={styles.input} autoCapitalize="none" autoCorrect={false}
+              <TextInput accessibilityLabel="Username" style={[styles.input, styles.authInput]} autoCapitalize="none" autoCorrect={false}
                 maxLength={30} value={username} onChangeText={setUsername} />
-              {!account && <Text style={styles.small}>3–30 English letters or digits. Dots, underscores and hyphens are allowed.</Text>}
+              {!account && <Text style={styles.small}>3–30 letters or digits. . _ - allowed.</Text>}
               <Text style={styles.label}>Password</Text>
-              <TextInput accessibilityLabel="Password" style={styles.input} secureTextEntry autoCapitalize="none"
+              <TextInput accessibilityLabel="Password" style={[styles.input, styles.authInput]} secureTextEntry autoCapitalize="none"
                 maxLength={128} value={password} onChangeText={setPassword} />
-              {!account && <Text style={styles.small}>Use 8–128 characters.</Text>}
+              {!account && <Text style={styles.small}>8–128 characters.</Text>}
               {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
               <Action label={busy ? 'Please wait…' : account ? 'Log in' : 'Create profile'} disabled={busy} onPress={submit} />
             </View>}
@@ -745,6 +793,18 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  authScroll: { paddingTop: 24 },
+  authContent: { width: '100%', maxWidth: 410, alignSelf: 'center', gap: 12 },
+  authBrand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  authLogo: { color: colors.accent, backgroundColor: colors.blush, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 4, fontSize: 26, fontWeight: '800' },
+  authCard: { gap: 7, padding: 14, backgroundColor: '#fffafc' },
+  authInput: { minHeight: 44, paddingVertical: 6 },
+  authWatermark: { position: 'absolute', right: -18, bottom: -82, color: '#f8dbe8', fontSize: 330, fontWeight: '800' },
+  menuTrigger: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: colors.blush },
+  menuDots: { color: colors.ink, fontSize: 26, fontWeight: '700' },
+  menuOverlay: { flex: 1, alignItems: 'flex-end', paddingHorizontal: 18, backgroundColor: '#41253822' },
+  menuCard: { width: 186, marginTop: 52, borderRadius: 16, backgroundColor: '#fffafc', borderColor: colors.border, borderWidth: 1, padding: 5, elevation: 5 },
+  menuItem: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 13 },
   calendar: { flexDirection: 'row', flexWrap: 'wrap' },
   calendarCell: { width: '14.28%', minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
   calendarActive: { backgroundColor: colors.blush },

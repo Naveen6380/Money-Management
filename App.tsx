@@ -120,6 +120,8 @@ function Dashboard() {
   const visible = sample ? demoLedger : ledger;
   const availableCategories = [...categories, ...(visible.customCategories ?? [])];
   const plan = visible.plans[month] ?? emptyPlan;
+  const previousMonth = moveMonth(month, -1);
+  const previousPlan = visible.plans[previousMonth];
   const expenses = visible.expenses.filter(item => item.date.startsWith(month + '-'))
     .sort((left, right) => right.date.localeCompare(left.date));
   const spent = expenses.reduce((total, item) => total + item.amount, 0);
@@ -324,6 +326,11 @@ function Dashboard() {
             <Text style={styles.body}>{monthLabel}</Text>
             <View style={styles.card}>
               {panel === 'plan' ? <>
+                {previousPlan && <Action label="Copy last month’s budget" secondary disabled={busy} onPress={() => {
+                  setBudget(inputMoney(previousPlan.budget));
+                  setLimits(Object.fromEntries([...categories, ...customCategories].map(key => [key, inputMoney(previousPlan.limits[key])])));
+                  setError('');
+                }} />}
                 <Field label="Monthly income (₹)" value={income} onChange={setIncome} numeric />
                 <Field label="Spending budget (₹)" value={budget} onChange={setBudget} numeric />
                 <Text style={styles.heading}>Category limits</Text>

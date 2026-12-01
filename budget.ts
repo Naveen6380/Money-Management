@@ -2,7 +2,7 @@ export const categories = ['Transportation', 'Food', 'Bills', 'Shopping', 'Other
 export type Category = string;
 export type Expense = { id: string; amount: number; category: Category; note: string; date: string };
 export type Plan = { income: number; budget: number; limits: Partial<Record<Category, number>> };
-export type Ledger = { plans: Record<string, Plan>; expenses: Expense[]; customCategories?: Category[] };
+export type Ledger = { plans: Record<string, Plan>; expenses: Expense[]; customCategories?: Category[]; categoryEmojis?: Record<string, string> };
 export const emptyPlan: Plan = { income: 0, budget: 0, limits: {} };
 export const emptyLedger: Ledger = { plans: {}, expenses: [] };
 

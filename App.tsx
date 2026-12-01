@@ -6,6 +6,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { categories, Category, emptyLedger, emptyPlan, Expense, Ledger, localDate, moveMonth, parseMoney, sampleLedger, validDate } from './budget';
 
 const storageKey = 'money-management:ledger:v1';
+const emojiChoices = '🥰 😍 😘 ☺️ 🥳 🤗 😻 ❤️‍🔥 🫂 😀 😎 ✨ ❤️ ⭐ 🚗 🚌 🚆 🛵 ⛽ 🍔 🍕 🍚 🍜 ☕ 🛒 🛍️ 🧾 💡 🏠 📱 🎓 💊 💰 🐾 🎁 🎬 ✈️'.split(' ');
 const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const money = (paise: number) => currency.format(paise / 100);
 const inputMoney = (paise?: number) => paise === undefined ? '' : String(paise / 100);
@@ -31,11 +32,11 @@ function Field({ label, value, onChange, numeric = false, placeholder }: {
   </View>;
 }
 
-function Progress({ ratio, color, motion, label, hero = false }: {
-  ratio: number; color: string; motion: boolean; label: string; hero?: boolean;
+function Progress({ ratio, color, motion, label, hero = false, emoji, previousRatio }: {
+  ratio: number; color: string; motion: boolean; label: string; hero?: boolean; emoji?: string; previousRatio?: number;
 }) {
   const target = Math.min(1, ratio);
-  const [value] = useState(() => new Animated.Value(motion ? 0 : target));
+  const [value] = useState(() => new Animated.Value(motion ? Math.min(1, previousRatio ?? 0) : target));
   useEffect(() => {
     if (!motion) {
       value.setValue(target);
@@ -53,10 +54,14 @@ function Progress({ ratio, color, motion, label, hero = false }: {
   return <View accessibilityRole="progressbar" accessibilityLabel={label}
     accessibilityValue={{ min: 0, max: 100, now: Math.round(target * 100) }}
     aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(target * 100)}
-    style={[styles.track, hero && styles.heroTrack]}>
+    style={[styles.track, hero && styles.heroTrack, emoji && styles.emojiTrack]}>
     <Animated.View style={[styles.progress, { width: value.interpolate({
       inputRange: [0, 1], outputRange: ['0%', '100%'],
-    }), backgroundColor: color }]} />
+    }), backgroundColor: color }]}>
+      {!!emoji && <View pointerEvents="none" accessible={false} style={styles.progressMarker}>
+        <Text style={styles.progressEmoji}>{emoji}</Text>
+      </View>}
+    </Animated.View>
   </View>;
 }
 
@@ -69,7 +74,10 @@ function Dashboard() {
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
   const [month, setMonth] = useState(() => localDate().slice(0, 7));
-  const [panel, setPanel] = useState<'overview' | 'plan' | 'expense'>('overview');
+  const [panel, setPanel] = useState<'overview' | 'plan' | 'expense' | 'emoji'>('overview');
+  const [emojiCategory, setEmojiCategory] = useState<Category>('Transportation');
+  const [emoji, setEmoji] = useState('');
+  const [previousExpenses, setPreviousExpenses] = useState<Expense[]>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [motion, setMotion] = useState(false);
@@ -128,6 +136,7 @@ function Dashboard() {
   const monthLabel = new Date(month + '-01T12:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 
   function show(next: typeof panel) {
+    setPreviousExpenses(undefined);
     setError('');
     setNotice('');
     setPanel(next);
@@ -146,7 +155,8 @@ function Dashboard() {
         setLedger(next);
       }
       show('overview');
-      setNotice(panel === 'plan' ? 'Monthly plan saved.' : editing ? 'Expense updated.' : 'Expense added.');
+      if (panel === 'expense') setPreviousExpenses(expenses);
+      setNotice(panel === 'emoji' ? 'Category emoji saved.' : panel === 'plan' ? 'Monthly plan saved.' : editing ? 'Expense updated.' : 'Expense added.');
     } catch {
       setError('Could not save your changes. Please try again.');
     } finally {
@@ -162,6 +172,16 @@ function Dashboard() {
     setCustomCategories(visible.customCategories ?? []);
     setCategoryName('');
     show('plan');
+  }
+
+  function selectEmojiCategory(key: Category) {
+    setEmojiCategory(key);
+    setEmoji(visible.categoryEmojis?.[key] ?? '');
+  }
+
+  function saveEmoji() {
+    const categoryEmojis = { ...visible.categoryEmojis, [emojiCategory]: emoji };
+    void save({ ...visible, categoryEmojis });
   }
 
   function openExpense(item?: Expense) {
@@ -244,6 +264,7 @@ function Dashboard() {
             <View style={[styles.row, styles.brand]}><View style={styles.logo}><Text style={styles.logoText}>₹</Text></View><Text style={styles.name}>Monthwise</Text></View>
             {ready && panel === 'overview' && <Action label={sample ? 'My ledger' : 'Sample data'} secondary onPress={() => {
               if (!sample) setDemoLedger(sampleLedger(month));
+              setPreviousExpenses(undefined);
               setNotice('');
               setSample(!sample);
             }} />}
@@ -254,8 +275,8 @@ function Dashboard() {
             <View style={styles.row}>
               <Text style={styles.title}>{monthLabel}</Text>
               <View style={styles.buttons}>
-                <Pressable accessibilityLabel="Previous month" accessibilityRole="button" style={styles.arrow} onPress={() => { setNotice(''); setMonth(moveMonth(month, -1)); }}><Text style={styles.arrowText}>‹</Text></Pressable>
-                <Pressable accessibilityLabel="Next month" accessibilityRole="button" style={styles.arrow} onPress={() => { setNotice(''); setMonth(moveMonth(month, 1)); }}><Text style={styles.arrowText}>›</Text></Pressable>
+                <Pressable accessibilityLabel="Previous month" accessibilityRole="button" style={styles.arrow} onPress={() => { setNotice(''); setPreviousExpenses(undefined); setMonth(moveMonth(month, -1)); }}><Text style={styles.arrowText}>‹</Text></Pressable>
+                <Pressable accessibilityLabel="Next month" accessibilityRole="button" style={styles.arrow} onPress={() => { setNotice(''); setPreviousExpenses(undefined); setMonth(moveMonth(month, 1)); }}><Text style={styles.arrowText}>›</Text></Pressable>
               </View>
             </View>
             <View style={styles.hero}>
@@ -283,18 +304,25 @@ function Dashboard() {
             {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
             <View style={[styles.summaryCards, width >= 760 && styles.summaryColumns]}>
             <View style={[styles.card, width >= 760 && styles.summaryCard]}>
-              <Text style={styles.heading}>Category limits</Text>
+              <View style={styles.row}>
+                <Text style={styles.heading}>Category limits</Text>
+                <Action label="Category emojis" secondary onPress={() => { selectEmojiCategory(availableCategories[0]); show('emoji'); }} />
+              </View>
               {availableCategories.map(key => {
                 const total = expenses.filter(item => item.category === key).reduce((sum, item) => sum + item.amount, 0);
                 const limit = plan.limits[key];
                 const over = limit !== undefined && total > limit;
                 return <View key={key} style={styles.category}>
                   <View style={styles.row}>
-                    <View style={styles.categoryName}><View style={[styles.dot, { backgroundColor: marks[key] ?? colors.green }]} /><Text style={[styles.label, styles.wrap]}>{key}</Text></View>
+                    <View style={styles.categoryName}>
+                      {visible.categoryEmojis?.[key] ? <Text>{visible.categoryEmojis[key]}</Text> : <View style={[styles.dot, { backgroundColor: marks[key] ?? colors.green }]} />}
+                      <Text style={[styles.label, styles.wrap]}>{key}</Text>
+                    </View>
                     <Text style={[styles.body, over && styles.error]}>{money(total)}{limit === undefined ? '' : ' / ' + money(limit)}</Text>
                   </View>
                   {limit !== undefined ? <>
-                    <Progress ratio={total / limit} motion={motion} label={key + ' budget used'}
+                    <Progress ratio={total / limit} motion={motion} label={key + ' budget used'} emoji={visible.categoryEmojis?.[key]}
+                      previousRatio={previousExpenses && previousExpenses.reduce((sum, item) => item.category === key ? sum + item.amount : sum, 0) / limit}
                       color={over ? colors.red : marks[key] ?? colors.green} />
                     <Text style={[styles.small, over && styles.error]}>{money(Math.abs(limit - total))} {over ? 'over limit' : 'left'}</Text>
                   </> : <Text style={styles.small}>No limit set</Text>}
@@ -309,7 +337,7 @@ function Dashboard() {
               {expenses.map(item => <Pressable key={item.id} accessibilityRole="button"
                 accessibilityLabel={'Edit expense ' + (item.note || item.category)}
                 onPress={() => openExpense(item)} style={({ pressed }) => [styles.row, styles.expense, pressed && styles.expensePressed]}>
-                <View style={styles.expenseIcon}><Text style={styles.expenseInitial}>{item.category.charAt(0).toUpperCase()}</Text></View>
+                <View style={styles.expenseIcon}><Text style={styles.expenseInitial}>{visible.categoryEmojis?.[item.category] || item.category.charAt(0).toUpperCase()}</Text></View>
                 <View style={styles.expenseDescription}>
                   <Text style={styles.label}>{item.note || item.category}</Text>
                   <Text style={styles.small}>{item.category} · {item.date}</Text>
@@ -317,6 +345,32 @@ function Dashboard() {
                 <Text style={styles.label}>{money(item.amount)}</Text>
               </Pressable>)}
             </View>
+            </View>
+          </> : panel === 'emoji' ? <>
+            <View style={styles.row}>
+              <Text style={styles.title}>Category emojis</Text>
+              <Action label="Cancel" secondary disabled={busy} onPress={() => show('overview')} />
+            </View>
+            <View style={styles.card}>
+              <Text style={styles.label}>Choose a category</Text>
+              <View style={styles.buttons}>{availableCategories.map(key =>
+                <Pressable key={key} accessibilityRole="radio" accessibilityState={{ checked: key === emojiCategory, disabled: busy }}
+                  disabled={busy} onPress={() => selectEmojiCategory(key)} style={[styles.chip, key === emojiCategory && styles.selected]}>
+                  <Text style={styles.label}>{key}</Text>
+                </Pressable>
+              )}</View>
+              <Text style={styles.label}>Choose an emoji for {emojiCategory}</Text>
+              <View style={styles.buttons}>{emojiChoices.map(choice =>
+                <Pressable key={choice} accessibilityRole="radio" accessibilityState={{ checked: choice === emoji, disabled: busy }}
+                  disabled={busy} onPress={() => setEmoji(choice)} style={[styles.chip, styles.emojiChip, choice === emoji && styles.selected]}>
+                  <Text style={styles.emojiText}>{choice}</Text>
+                </Pressable>
+              )}</View>
+              <View style={styles.primaryActions}>
+                <View style={styles.mainAction}><Action label="Save emoji" disabled={busy} onPress={saveEmoji} /></View>
+                <Action label="Clear selection" secondary disabled={busy || !emoji} onPress={() => setEmoji('')} />
+              </View>
+              {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
             </View>
           </> : <>
             <View style={styles.row}>
@@ -344,7 +398,7 @@ function Dashboard() {
                 <View style={styles.buttons}>{[...categories, ...customCategories].map(key => <Pressable key={key} accessibilityRole="button"
                   accessibilityState={{ selected: key === category }} onPress={() => setCategory(key)}
                   style={[styles.chip, key === category && styles.selected]}>
-                  <Text style={styles.label}>{key}</Text>
+                  <Text style={styles.label}>{visible.categoryEmojis?.[key] ? visible.categoryEmojis[key] + ' ' : ''}{key}</Text>
                 </Pressable>)}</View>
                 <Field label="New category name" value={categoryName} onChange={setCategoryName} placeholder="e.g. School fees" />
                 <Action label="+ Add category" secondary disabled={!categoryName.trim() || busy} onPress={addCategory} />
@@ -413,6 +467,9 @@ const styles = StyleSheet.create({
   wrap: { flexShrink: 1 },
   dot: { width: 9, height: 9, borderRadius: 5 },
   track: { height: 7, backgroundColor: colors.paper, borderRadius: 5, overflow: 'hidden' },
+  emojiTrack: { overflow: 'visible', marginHorizontal: 13, marginVertical: 9 },
+  progressMarker: { position: 'absolute', right: -13, top: -10, width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
+  progressEmoji: { fontSize: 22, lineHeight: 26 },
   heroTrack: { backgroundColor: '#406958' },
   progress: { height: '100%', borderRadius: 5 },
   expense: { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 9, minHeight: 48 },
@@ -424,5 +481,7 @@ const styles = StyleSheet.create({
   input: { color: colors.ink, backgroundColor: colors.paper, borderWidth: 1, borderColor: colors.border, padding: 11, minHeight: 46, borderRadius: 11, fontSize: 16 },
   chip: { borderWidth: 1, borderColor: colors.border, borderRadius: 12, minHeight: 44, paddingHorizontal: 11, justifyContent: 'center' },
   selected: { backgroundColor: colors.mint, borderColor: colors.green },
+  emojiChip: { width: 48, alignItems: 'center', paddingHorizontal: 0 },
+  emojiText: { fontSize: 23 },
   error: { color: colors.red, fontWeight: '700' },
 });

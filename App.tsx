@@ -6,12 +6,16 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { categories, Category, emptyLedger, emptyPlan, Expense, Ledger, localDate, moveMonth, parseMoney, sampleLedger, validDate } from './budget';
 
 const storageKey = 'money-management:ledger:v1';
+const createExpenseId = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
 const emojiChoices = '🥰 😍 😘 ☺️ 🥳 🤗 😻 ❤️‍🔥 🫂 😀 😎 ✨ ❤️ ⭐ 🚗 🚌 🚆 🛵 ⛽ 🍔 🍕 🍚 🍜 ☕ 🛒 🛍️ 🧾 💡 🏠 📱 🎓 💊 💰 🐾 🎁 🎬 ✈️'.split(' ');
 const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const money = (paise: number) => currency.format(paise / 100);
 const inputMoney = (paise?: number) => paise === undefined ? '' : String(paise / 100);
-const colors = { ink: '#142922', muted: '#4c655c', paper: '#f2f6ef', border: '#d6e3d9', green: '#16634d', dark: '#143d31', mint: '#d7f7df', red: '#a12e34' };
-const marks: Record<Category, string> = { Transportation: '#328971', Food: '#d8923b', Bills: '#657cd0', Shopping: '#ad6596', Other: '#667b72' };
+const colors = { ink: '#412538', muted: '#725567', paper: '#fff4f8', border: '#efd4e1', accent: '#9c3868', dark: '#742a50', blush: '#fce0ed', red: '#a12e34' };
+const orderedCategories = (custom: readonly Category[] = []) => [
+  ...categories.filter(category => category !== 'Other'), ...custom, 'Other',
+];
+const marks: Record<Category, string> = { Transportation: '#ae4c7d', Food: '#d8923b', Bills: '#657cd0', Shopping: '#ad6596', Other: '#8c637b' };
 
 function Action({ label, onPress, secondary = false, disabled = false }: {
   label: string; onPress: () => void; secondary?: boolean; disabled?: boolean;
@@ -126,7 +130,7 @@ function Dashboard() {
   }, []);
 
   const visible = sample ? demoLedger : ledger;
-  const availableCategories = [...categories, ...(visible.customCategories ?? [])];
+  const availableCategories = orderedCategories(visible.customCategories);
   const plan = visible.plans[month] ?? emptyPlan;
   const previousMonth = moveMonth(month, -1);
   const previousPlan = visible.plans[previousMonth];
@@ -203,7 +207,7 @@ function Dashboard() {
       setError('Enter a category name up to 30 characters.');
       return null;
     }
-    if ([...categories, ...customCategories].some(key => key.toLowerCase() === normalized.toLowerCase())) {
+    if (orderedCategories(customCategories).some(key => key.toLowerCase() === normalized.toLowerCase())) {
       setError('That category already exists.');
       return null;
     }
@@ -229,7 +233,7 @@ function Dashboard() {
     const nextCategories = newCategories(categoryName);
     if (!nextCategories) return;
     const parsedLimits: typeof plan.limits = {};
-    for (const key of [...categories, ...nextCategories]) {
+    for (const key of orderedCategories(nextCategories)) {
       const value = limits[key]?.trim();
       if (!value) continue;
       const parsed = parseMoney(value);
@@ -250,7 +254,7 @@ function Dashboard() {
     const nextCategories = newCategories(categoryName);
     if (!nextCategories) return;
     const selectedCategory = categoryName.trim() ? nextCategories[nextCategories.length - 1] : category;
-    const item = { id: editing?.id ?? Date.now().toString(36) + Math.random().toString(36).slice(2), amount: parsed, category: selectedCategory, date, note: note.trim() };
+    const item = { id: editing?.id ?? createExpenseId(), amount: parsed, category: selectedCategory, date, note: note.trim() };
     const next = editing ? visible.expenses.map(previous => previous.id === editing.id ? item : previous) : [...visible.expenses, item];
     await save({ ...visible, customCategories: nextCategories, expenses: next });
   }
@@ -287,7 +291,7 @@ function Dashboard() {
               {plan.budget > 0 && <View style={styles.heroUsage}>
                 <Text style={styles.heroLabel}>{Math.round(spent / plan.budget * 100)}% of budget used</Text>
                 <Progress ratio={spent / plan.budget} motion={motion} label="Monthly budget used"
-                  color={spent > plan.budget ? '#ffae9f' : '#a4efbf'} hero />
+                  color={spent > plan.budget ? '#a12e34' : '#9c3868'} hero />
               </View>}
               <View style={styles.heroDetails}>
                 {[['Income', plan.income], ['Spent', spent], ['Budget', plan.budget]].map(([label, value]) =>
@@ -315,7 +319,7 @@ function Dashboard() {
                 return <View key={key} style={styles.category}>
                   <View style={styles.row}>
                     <View style={styles.categoryName}>
-                      {visible.categoryEmojis?.[key] ? <Text>{visible.categoryEmojis[key]}</Text> : <View style={[styles.dot, { backgroundColor: marks[key] ?? colors.green }]} />}
+                      {visible.categoryEmojis?.[key] ? <Text>{visible.categoryEmojis[key]}</Text> : <View style={[styles.dot, { backgroundColor: marks[key] ?? colors.accent }]} />}
                       <Text style={[styles.label, styles.wrap]}>{key}</Text>
                     </View>
                     <Text style={[styles.body, over && styles.error]}>{money(total)}{limit === undefined ? '' : ' / ' + money(limit)}</Text>
@@ -323,7 +327,7 @@ function Dashboard() {
                   {limit !== undefined ? <>
                     <Progress ratio={total / limit} motion={motion} label={key + ' budget used'} emoji={visible.categoryEmojis?.[key]}
                       previousRatio={previousExpenses && previousExpenses.reduce((sum, item) => item.category === key ? sum + item.amount : sum, 0) / limit}
-                      color={over ? colors.red : marks[key] ?? colors.green} />
+                      color={over ? colors.red : marks[key] ?? colors.accent} />
                     <Text style={[styles.small, over && styles.error]}>{money(Math.abs(limit - total))} {over ? 'over limit' : 'left'}</Text>
                   </> : <Text style={styles.small}>No limit set</Text>}
                 </View>;
@@ -382,20 +386,20 @@ function Dashboard() {
               {panel === 'plan' ? <>
                 {previousPlan && <Action label="Copy last month’s budget" secondary disabled={busy} onPress={() => {
                   setBudget(inputMoney(previousPlan.budget));
-                  setLimits(Object.fromEntries([...categories, ...customCategories].map(key => [key, inputMoney(previousPlan.limits[key])])));
+                  setLimits(Object.fromEntries(orderedCategories(customCategories).map(key => [key, inputMoney(previousPlan.limits[key])])));
                   setError('');
                 }} />}
                 <Field label="Monthly income (₹)" value={income} onChange={setIncome} numeric />
                 <Field label="Spending budget (₹)" value={budget} onChange={setBudget} numeric />
                 <Text style={styles.heading}>Category limits</Text>
-                {[...categories, ...customCategories].map(key => <Field key={key} label={key + ' limit (₹)'} value={limits[key] ?? ''}
+                {orderedCategories(customCategories).map(key => <Field key={key} label={key + ' limit (₹)'} value={limits[key] ?? ''}
                   onChange={value => setLimits(previous => ({ ...previous, [key]: value }))} numeric placeholder="Optional" />)}
                 <Field label="New category name" value={categoryName} onChange={setCategoryName} placeholder="e.g. School fees" />
                 <Action label="+ Add category" secondary disabled={!categoryName.trim() || busy} onPress={addCategory} />
               </> : <>
                 <Field label="Amount (₹)" value={amount} onChange={setAmount} numeric />
                 <Text style={styles.label}>Category</Text>
-                <View style={styles.buttons}>{[...categories, ...customCategories].map(key => <Pressable key={key} accessibilityRole="button"
+                <View style={styles.buttons}>{orderedCategories(customCategories).map(key => <Pressable key={key} accessibilityRole="button"
                   accessibilityState={{ selected: key === category }} onPress={() => setCategory(key)}
                   style={[styles.chip, key === category && styles.selected]}>
                   <Text style={styles.label}>{visible.categoryEmojis?.[key] ? visible.categoryEmojis[key] + ' ' : ''}{key}</Text>
@@ -431,29 +435,29 @@ const styles = StyleSheet.create({
   header: { marginBottom: 6 },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   logo: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 11, backgroundColor: colors.dark },
-  logoText: { color: colors.mint, fontWeight: '800', fontSize: 19 },
+  logoText: { color: colors.blush, fontWeight: '800', fontSize: 19 },
   name: { fontSize: 19, fontWeight: '800', color: colors.ink },
   title: { flexShrink: 1, fontSize: 28, fontWeight: '800', letterSpacing: -0.6, color: colors.ink },
   heading: { fontSize: 19, fontWeight: '800', color: colors.ink },
   body: { color: colors.muted, fontSize: 16, lineHeight: 23 },
   label: { fontSize: 14, fontWeight: '700', color: colors.ink },
   small: { fontSize: 12, color: colors.muted },
-  hero: { backgroundColor: '#102f28', borderRadius: 28, padding: 22, gap: 8, overflow: 'hidden' },
-  halo: { position: 'absolute', top: -95, right: -64, width: 245, height: 245, borderRadius: 123, borderWidth: 24, borderColor: '#214a3e' },
-  innerHalo: { top: -72, right: -41, width: 199, height: 199, borderRadius: 100, borderWidth: 10, borderColor: '#2d5848' },
+  hero: { backgroundColor: '#f8c9e0', borderRadius: 28, padding: 22, gap: 8, overflow: 'hidden' },
+  halo: { position: 'absolute', top: -95, right: -64, width: 245, height: 245, borderRadius: 123, borderWidth: 24, borderColor: '#f3b7d5' },
+  innerHalo: { top: -72, right: -41, width: 199, height: 199, borderRadius: 100, borderWidth: 10, borderColor: '#f5c1da' },
   heroUsage: { gap: 7, marginTop: 7 },
-  heroLabel: { color: colors.mint, fontSize: 13, fontWeight: '600' },
-  heroAmount: { color: '#fff', fontSize: 46, letterSpacing: -1.8, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  heroDetails: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 9, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#406958' },
+  heroLabel: { color: colors.ink, fontSize: 13, fontWeight: '600' },
+  heroAmount: { color: colors.ink, fontSize: 46, letterSpacing: -1.8, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  heroDetails: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 9, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#dca5bf' },
   metric: { flexGrow: 1, minWidth: 70, gap: 3 },
-  metricAmount: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  notice: { color: colors.green, backgroundColor: colors.mint, padding: 12, borderRadius: 12, fontSize: 14, fontWeight: '700' },
+  metricAmount: { color: colors.ink, fontSize: 16, fontWeight: '700' },
+  notice: { color: colors.accent, backgroundColor: colors.blush, padding: 12, borderRadius: 12, fontSize: 14, fontWeight: '700' },
   buttons: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   primaryActions: { flexDirection: 'row', gap: 10 },
   mainAction: { flex: 1 },
   arrow: { borderWidth: 1, borderColor: colors.border, borderRadius: 12, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   arrowText: { fontSize: 26, color: colors.ink, lineHeight: 30 },
-  action: { minHeight: 48, borderRadius: 14, paddingHorizontal: 15, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.green },
+  action: { minHeight: 48, borderRadius: 14, paddingHorizontal: 15, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.accent },
   secondary: { borderWidth: 1, borderColor: colors.border, backgroundColor: '#fff' },
   actionText: { color: '#fff', fontWeight: '700', fontSize: 14 },
   secondaryText: { color: colors.ink },
@@ -470,17 +474,17 @@ const styles = StyleSheet.create({
   emojiTrack: { overflow: 'visible', marginHorizontal: 13, marginVertical: 9 },
   progressMarker: { position: 'absolute', right: -13, top: -10, width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
   progressEmoji: { fontSize: 22, lineHeight: 26 },
-  heroTrack: { backgroundColor: '#406958' },
+  heroTrack: { backgroundColor: '#dca5bf' },
   progress: { height: '100%', borderRadius: 5 },
   expense: { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 9, minHeight: 48 },
   expensePressed: { backgroundColor: colors.paper },
   expenseIcon: { width: 36, height: 36, borderRadius: 12, backgroundColor: colors.paper, alignItems: 'center', justifyContent: 'center' },
-  expenseInitial: { color: colors.green, fontWeight: '800' },
+  expenseInitial: { color: colors.accent, fontWeight: '800' },
   expenseDescription: { flex: 1, gap: 4 },
   field: { gap: 6 },
   input: { color: colors.ink, backgroundColor: colors.paper, borderWidth: 1, borderColor: colors.border, padding: 11, minHeight: 46, borderRadius: 11, fontSize: 16 },
   chip: { borderWidth: 1, borderColor: colors.border, borderRadius: 12, minHeight: 44, paddingHorizontal: 11, justifyContent: 'center' },
-  selected: { backgroundColor: colors.mint, borderColor: colors.green },
+  selected: { backgroundColor: colors.blush, borderColor: colors.accent },
   emojiChip: { width: 48, alignItems: 'center', paddingHorizontal: 0 },
   emojiText: { fontSize: 23 },
   error: { color: colors.red, fontWeight: '700' },

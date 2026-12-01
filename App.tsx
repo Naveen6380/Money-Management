@@ -3,7 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { categories, Category, emptyLedger, emptyPlan, Expense, Ledger, localDate, moveMonth, parseMoney, validDate } from './budget';
+import { categories, Category, emptyLedger, emptyPlan, Expense, Goal, Ledger, localDate, moveMonth, parseMoney, validDate } from './budget';
 
 import { Account, createAccount, getAccount, saveAccount, verifyAccount } from './account';
 
@@ -79,8 +79,19 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
   const saving = useRef(false);
   const month = localDate().slice(0, 7);
   const [historyMonth, setHistoryMonth] = useState('');
+  const [historyDate, setHistoryDate] = useState('');
+  const [detailCategory, setDetailCategory] = useState<Category | null>(null);
+  const [period, setPeriod] = useState<'Daily' | 'Weekly' | 'Monthly'>('Monthly');
+  const [filterDate, setFilterDate] = useState(localDate);
+  const [goal, setGoal] = useState<Goal>();
+  const [goalName, setGoalName] = useState('');
+  const [goalTarget, setGoalTarget] = useState('');
+  const [goalSaved, setGoalSaved] = useState('');
+  const [goalMonthlyTarget, setGoalMonthlyTarget] = useState('');
+  const [depositMonth, setDepositMonth] = useState('');
+  const [depositAmount, setDepositAmount] = useState('');
   const [profileName, setProfileName] = useState(account.name);
-  const [panel, setPanel] = useState<'overview' | 'plan' | 'expense' | 'emoji' | 'profile' | 'settings' | 'history' | 'historyMonth'>('overview');
+  const [panel, setPanel] = useState<'overview' | 'plan' | 'expense' | 'emoji' | 'profile' | 'settings' | 'history' | 'historyMonth' | 'historyDate' | 'categoryDetail' | 'goals' | 'goalForm' | 'depositForm'>('overview');
   const [emojiCategory, setEmojiCategory] = useState<Category>('Transportation');
   const [emoji, setEmoji] = useState('');
   const [previousExpenses, setPreviousExpenses] = useState<Expense[]>();
@@ -132,7 +143,7 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
   }, []);
 
   const visible = ledger;
-  const savedMonths = [...new Set([...Object.keys(ledger.plans), ...ledger.expenses.map(item => item.date.slice(0, 7))])].sort().reverse();
+  const savedMonths = [...new Set([month, ...Object.keys(ledger.plans), ...ledger.expenses.map(item => item.date.slice(0, 7))])].sort().reverse();
   const availableCategories = orderedCategories(visible.customCategories);
   const plan = visible.plans[month] ?? emptyPlan;
   const previousMonth = moveMonth(month, -1);
@@ -150,22 +161,68 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
     scroll.current?.scrollTo({ y: 0, animated: false });
   }
 
-  async function save(next: Ledger) {
+  async function save(next: Ledger, destination: typeof panel = 'overview') {
     if (saving.current) return;
     saving.current = true;
     setBusy(true);
     try {
       await AsyncStorage.setItem(storageKey, JSON.stringify(next));
       setLedger(next);
-      show('overview');
+      show(destination);
       if (panel === 'expense') setPreviousExpenses(expenses);
-      setNotice(panel === 'emoji' ? 'Category emoji saved.' : panel === 'plan' ? 'Monthly plan saved.' : editing ? 'Expense updated.' : 'Expense added.');
+      setNotice(panel === 'depositForm' ? 'Deposit recorded.' : panel === 'goalForm' ? 'Goal saved.' : panel === 'emoji' ? 'Category emoji saved.' : panel === 'plan' ? 'Monthly plan saved.' : editing ? 'Expense updated.' : 'Expense added.');
     } catch {
       setError('Could not save your changes. Please try again.');
     } finally {
       saving.current = false;
       setBusy(false);
     }
+  }
+
+  function openTransactions(key: Category | null = null) {
+    setDetailCategory(key);
+    setPeriod('Monthly');
+    setFilterDate(localDate());
+    show('categoryDetail');
+  }
+
+  function openGoal(item?: Goal) {
+    setGoal(item);
+    setGoalName(item?.name ?? '');
+    setGoalTarget(inputMoney(item?.target));
+    setGoalSaved(inputMoney(item?.saved));
+    setGoalMonthlyTarget(inputMoney(item?.monthlyTarget));
+    show('goalForm');
+  }
+
+  function saveGoal() {
+    const target = parseMoney(goalTarget);
+    const saved = parseMoney(goalSaved || '0');
+    const monthlyTarget = parseMoney(goalMonthlyTarget);
+    if (!goalName.trim() || goalName.trim().length > 60 || !target || !monthlyTarget || saved === null) {
+      setError('Enter a goal name up to 60 characters, positive total and monthly targets, and a valid starting amount.');
+      return;
+    }
+    const item = { id: goal?.id ?? createExpenseId(), name: goalName.trim(), target, saved, monthlyTarget, deposits: goal?.deposits };
+    const goals = visible.goals ?? [];
+    void save({ ...visible, goals: goal ? goals.map(previous => previous.id === goal.id ? item : previous) : [...goals, item] }, 'goals');
+  }
+
+  function openDeposit(item: Goal) {
+    setGoal(item);
+    setDepositMonth(month);
+    setDepositAmount('');
+    show('depositForm');
+  }
+
+  function saveDeposit() {
+    const amount = parseMoney(depositAmount);
+    if (!goal || !amount || !validDate(depositMonth + '-01') || depositMonth > month) {
+      setError('Enter a positive amount and a month in YYYY-MM format, up to the current month.');
+      return;
+    }
+    const updated = { ...goal, deposits: [...(goal.deposits ?? []), { month: depositMonth, amount }] };
+    void save({ ...visible, goals: (visible.goals ?? []).map(item => item.id === goal.id ? updated : item) }, 'goals');
   }
 
   function openPlan() {
@@ -270,7 +327,8 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
           <Animated.View style={[styles.panel, { opacity: transition.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1] }),
             transform: [{ translateY: transition.interpolate({ inputRange: [0, 1], outputRange: [7, 0] }) }] }]}>
           {!ready ? <Text style={styles.body}>{error || 'Loading your ledger…'}</Text> : panel === 'overview' ? <>
-            <Text style={styles.title}>{monthLabel}</Text>
+            <Text style={styles.title}>Welcome, {account.name}</Text>
+            <Text style={styles.body}>{monthLabel}</Text>
             <View style={styles.hero}>
               <View pointerEvents="none" style={styles.halo} />
               <View pointerEvents="none" style={[styles.halo, styles.innerHalo]} />
@@ -292,6 +350,11 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
               <View style={styles.mainAction}><Action label="+ Add expense" onPress={() => openExpense()} /></View>
               <Action label="Monthly plan" secondary onPress={openPlan} />
             </View>
+            <View style={styles.buttons}>
+              <Action label="History" secondary onPress={() => show('history')} />
+              <Action label="Transactions" secondary onPress={() => openTransactions()} />
+              <Action label="Goals" secondary onPress={() => show('goals')} />
+            </View>
             {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
             <View style={[styles.summaryCards, width >= 760 && styles.summaryColumns]}>
             <View style={[styles.card, width >= 760 && styles.summaryCard]}>
@@ -305,10 +368,11 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
                 const over = limit !== undefined && total > limit;
                 return <View key={key} style={styles.category}>
                   <View style={styles.row}>
-                    <View style={styles.categoryName}>
+                    <Pressable accessibilityRole="button" accessibilityLabel={'View ' + key + ' details'} style={styles.categoryName}
+                      onPress={() => openTransactions(key)}>
                       {visible.categoryEmojis?.[key] ? <Text>{visible.categoryEmojis[key]}</Text> : <View style={[styles.dot, { backgroundColor: marks[key] ?? colors.accent }]} />}
                       <Text style={[styles.label, styles.wrap]}>{key}</Text>
-                    </View>
+                    </Pressable>
                     <Text style={[styles.body, over && styles.error]}>{money(total)}{limit === undefined ? '' : ' / ' + money(limit)}</Text>
                   </View>
                   {limit !== undefined ? <>
@@ -374,19 +438,84 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
           </> : panel === 'historyMonth' ? <>
             <View style={styles.row}><Text style={styles.title}>{formatMonth(historyMonth)}</Text><Action label="Back to history" secondary onPress={() => show('history')} /></View>
             <View style={styles.card}>
-              {!ledger.expenses.some(item => item.date.startsWith(historyMonth + '-')) && <Text style={styles.body}>No expenses recorded in this month.</Text>}
-              {availableCategories.map(key => {
-                const items = ledger.expenses.filter(item => item.category === key && item.date.startsWith(historyMonth + '-'))
-                  .sort((left, right) => right.date.localeCompare(left.date));
-                if (!items.length) return null;
-                return <View key={key} style={styles.category}>
-                  <View style={styles.row}><Text style={styles.heading}>{key}</Text><Text style={styles.label}>{money(items.reduce((sum, item) => sum + item.amount, 0))}</Text></View>
-                  {items.map(item => <View key={item.id} style={[styles.row, styles.expense]}>
-                    <View style={styles.expenseDescription}><Text style={styles.label}>{item.note || key}</Text><Text style={styles.small}>{item.date}</Text></View>
-                    <Text style={styles.label}>{money(item.amount)}</Text>
-                  </View>)}
-                </View>;
-              })}
+              <Text style={styles.heading}>Expense calendar</Text>
+              <View style={styles.calendar}>
+                {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <View key={day} style={styles.calendarCell}><Text style={styles.small}>{day}</Text></View>)}
+                {calendarDates(historyMonth).map((key, index) => {
+                  if (!key) return <View key={index} style={styles.calendarCell} />;
+                  const hasExpenses = ledger.expenses.some(item => item.date === key);
+                  return <Pressable key={key} accessibilityRole="button" accessibilityLabel={key + (hasExpenses ? ', has expenses' : '')}
+                    style={[styles.calendarCell, hasExpenses && styles.calendarActive]} onPress={() => { setHistoryDate(key); show('historyDate'); }}>
+                    <Text style={styles.label}>{Number(key.slice(-2))}</Text>
+                  </Pressable>;
+                })}
+              </View>
+            </View>
+            <MonthComparison ledger={ledger} month={historyMonth} />
+          </> : panel === 'historyDate' ? <>
+            <View style={styles.row}><Text style={styles.title}>{formatDate(historyDate)}</Text><Action label="Back to calendar" secondary onPress={() => show('historyMonth')} /></View>
+            <ExpenseGroups items={ledger.expenses.filter(item => item.date === historyDate)} ledger={ledger} />
+          </> : panel === 'categoryDetail' ? <>
+            <View style={styles.row}><Text style={styles.title}>{detailCategory ?? 'Transactions'}</Text><Action label="Dashboard" secondary onPress={() => show('overview')} /></View>
+            <View style={styles.card}>
+              <View style={styles.buttons}>{(['Daily', 'Weekly', 'Monthly'] as const).map(value =>
+                <Pressable key={value} accessibilityRole="radio" accessibilityState={{ checked: period === value }} onPress={() => setPeriod(value)}
+                  style={[styles.chip, period === value && styles.selected]}><Text style={styles.label}>{value}</Text></Pressable>
+              )}</View>
+              <Field label="Date (YYYY-MM-DD)" value={filterDate} onChange={setFilterDate} />
+              {validDate(filterDate) && <Text style={styles.body}>{periodLabel(filterDate, period)}</Text>}
+            </View>
+            {validDate(filterDate) ? <ExpenseGroups ledger={ledger} items={ledger.expenses.filter(item =>
+              (detailCategory === null || item.category === detailCategory) && inPeriod(item.date, filterDate, period))} /> :
+              <Text style={styles.body}>Enter a valid date to see expenses.</Text>}
+          </> : panel === 'goals' ? <>
+            <View style={styles.row}><Text style={styles.title}>Goals</Text><Action label="Dashboard" secondary onPress={() => show('overview')} /></View>
+            <Action label="+ Add goal" onPress={() => openGoal()} />
+            {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
+            {!ledger.goals?.length && <Text style={styles.body}>Set a savings target for something you want to buy.</Text>}
+            {ledger.goals?.map(item => {
+              const deposits = item.deposits ?? [];
+              const totalSaved = item.saved + deposits.reduce((sum, entry) => sum + entry.amount, 0);
+              const monthSaved = deposits.filter(entry => entry.month === month).reduce((sum, entry) => sum + entry.amount, 0);
+              const depositMonths = [...new Set(deposits.map(entry => entry.month))].sort().reverse();
+              return <View key={item.id} style={styles.card}>
+                <Text style={styles.heading}>{item.name}</Text>
+                <Text style={styles.body}>{money(totalSaved)} saved of {money(item.target)}</Text>
+                <Progress ratio={totalSaved / item.target} color={colors.accent} motion={motion} label={item.name + ' savings progress'} />
+                <Text style={styles.body}>{totalSaved >= item.target ? 'Goal reached' : money(item.target - totalSaved) + ' left to save'}</Text>
+                {!!item.monthlyTarget && <>
+                  <Text style={styles.label}>{monthLabel} · {money(monthSaved)} of {money(item.monthlyTarget)}</Text>
+                  <Progress ratio={monthSaved / item.monthlyTarget} color={colors.accent} motion={motion} label={item.name + ' monthly savings progress'} />
+                </>}
+                <View style={styles.buttons}>
+                  <Action label="Record deposit" onPress={() => openDeposit(item)} />
+                  <Action label={'Edit ' + item.name} secondary onPress={() => openGoal(item)} />
+                </View>
+                {depositMonths.length > 0 && <Text style={styles.label}>Deposit history</Text>}
+                {depositMonths.map(key => <View key={key} style={styles.row}>
+                  <Text style={styles.body}>{formatMonth(key)}</Text>
+                  <Text style={styles.label}>{money(deposits.filter(entry => entry.month === key).reduce((sum, entry) => sum + entry.amount, 0))}</Text>
+                </View>)}
+              </View>;
+            })}
+          </> : panel === 'depositForm' ? <>
+            <View style={styles.row}><Text style={styles.title}>Record deposit</Text><Action label="Cancel" secondary disabled={busy} onPress={() => show('goals')} /></View>
+            <View style={styles.card}>
+              <Text style={styles.heading}>{goal?.name}</Text>
+              <Field label="Month (YYYY-MM)" value={depositMonth} onChange={setDepositMonth} />
+              <Field label="Deposit amount (₹)" value={depositAmount} onChange={setDepositAmount} numeric />
+              {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+              <Action label="Save deposit" disabled={busy} onPress={saveDeposit} />
+            </View>
+          </> : panel === 'goalForm' ? <>
+            <View style={styles.row}><Text style={styles.title}>{goal ? 'Edit goal' : 'Add goal'}</Text><Action label="Cancel" secondary disabled={busy} onPress={() => show('goals')} /></View>
+            <View style={styles.card}>
+              <Field label="Goal name" value={goalName} onChange={setGoalName} placeholder="e.g. New phone" />
+              <Field label="Target amount (₹)" value={goalTarget} onChange={setGoalTarget} numeric />
+              <Field label="Monthly savings target (₹)" value={goalMonthlyTarget} onChange={setGoalMonthlyTarget} numeric />
+              <Field label="Starting savings (₹)" value={goalSaved} onChange={setGoalSaved} numeric />
+              {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+              <Action label="Save goal" disabled={busy} onPress={saveGoal} />
             </View>
           </> : panel === 'emoji' ? <>
             <View style={styles.row}>
@@ -459,6 +588,83 @@ function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate
   </SafeAreaView>;
 }
 
+function calendarDates(month: string) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  const offset = (new Date(year, monthNumber - 1, 1).getDay() + 6) % 7;
+  const days = new Date(year, monthNumber, 0).getDate();
+  return Array.from({ length: offset + days }, (_, index) =>
+    index < offset ? '' : month + '-' + String(index - offset + 1).padStart(2, '0'));
+}
+
+function formatDate(date: string) {
+  return new Date(date + 'T12:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function weekBounds(date: string) {
+  const start = new Date(date + 'T12:00:00');
+  start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 6);
+  return [localDate(start), localDate(end)] as const;
+}
+
+function inPeriod(date: string, anchor: string, period: 'Daily' | 'Weekly' | 'Monthly') {
+  if (period === 'Daily') return date === anchor;
+  if (period === 'Monthly') return date.slice(0, 7) === anchor.slice(0, 7);
+  const [start, end] = weekBounds(anchor);
+  return date >= start && date <= end;
+}
+
+function periodLabel(date: string, period: 'Daily' | 'Weekly' | 'Monthly') {
+  if (period === 'Daily') return formatDate(date);
+  if (period === 'Monthly') return formatMonth(date.slice(0, 7));
+  return weekBounds(date).map(formatDate).join(' – ');
+}
+
+function ExpenseGroups({ items, ledger }: { items: Expense[]; ledger: Ledger }) {
+  const total = items.reduce((sum, item) => sum + item.amount, 0);
+  return <View style={styles.card}>
+    <View style={styles.row}><Text style={styles.heading}>Total spent</Text><Text style={styles.label}>{money(total)}</Text></View>
+    {!items.length && <Text style={styles.body}>No expenses in this period.</Text>}
+    {orderedCategories(ledger.customCategories).map(key => {
+      const entries = items.filter(item => item.category === key).sort((left, right) => right.date.localeCompare(left.date));
+      if (!entries.length) return null;
+      return <View key={key} style={styles.category}>
+        <View style={styles.row}><Text style={styles.heading}>{ledger.categoryEmojis?.[key]} {key}</Text>
+          <Text style={styles.label}>{money(entries.reduce((sum, item) => sum + item.amount, 0))}</Text></View>
+        {entries.map(item => <View key={item.id} style={[styles.row, styles.expense]}>
+          <View style={styles.expenseDescription}><Text style={styles.label}>{item.note || key}</Text><Text style={styles.small}>{formatDate(item.date)}</Text></View>
+          <Text style={styles.label}>{money(item.amount)}</Text>
+        </View>)}
+      </View>;
+    })}
+  </View>;
+}
+
+function MonthComparison({ ledger, month }: { ledger: Ledger; month: string }) {
+  const rows = [moveMonth(month, -1), month].map(key => {
+    const plan = ledger.plans[key];
+    const expenses = ledger.expenses.filter(item => item.date.startsWith(key + '-'));
+    const spent = expenses.reduce((sum, item) => sum + item.amount, 0);
+    return { key, spent, balance: plan ? plan.income - spent : null, hasData: !!plan || expenses.length > 0 };
+  });
+  const scale = Math.max(1, ...rows.flatMap(row => [row.spent, Math.abs(row.balance ?? 0)]));
+  return <View style={styles.card}>
+    <Text style={styles.heading}>Monthly comparison</Text>
+    {rows.map(row => <View key={row.key} style={styles.category}>
+      <Text style={styles.label}>{formatMonth(row.key)}</Text>
+      {row.hasData ? <>
+        <Text style={styles.body}>Spent · {money(row.spent)}</Text>
+        <Progress ratio={row.spent / scale} color={colors.accent} motion={false} label={formatMonth(row.key) + ' expenses'} />
+        <Text style={styles.body}>{row.balance === null ? 'Income unavailable' :
+          (row.balance < 0 ? 'Over income · ' : 'Income left · ') + money(Math.abs(row.balance))}</Text>
+        {row.balance !== null && <Progress ratio={Math.abs(row.balance) / scale} color={row.balance < 0 ? colors.red : '#b971a0'} motion={false}
+          label={formatMonth(row.key) + (row.balance < 0 ? ' over income' : ' income left')} />}
+      </> : <Text style={styles.body}>No recorded data.</Text>}
+    </View>)}
+  </View>;
+}
+
 function formatMonth(month: string) {
   return new Date(month + '-01T12:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 }
@@ -520,9 +726,11 @@ function AccountGate() {
               <Text style={styles.label}>Username</Text>
               <TextInput accessibilityLabel="Username" style={styles.input} autoCapitalize="none" autoCorrect={false}
                 maxLength={30} value={username} onChangeText={setUsername} />
+              {!account && <Text style={styles.small}>3–30 English letters or digits. Dots, underscores and hyphens are allowed.</Text>}
               <Text style={styles.label}>Password</Text>
               <TextInput accessibilityLabel="Password" style={styles.input} secureTextEntry autoCapitalize="none"
                 maxLength={128} value={password} onChangeText={setPassword} />
+              {!account && <Text style={styles.small}>Use 8–128 characters.</Text>}
               {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
               <Action label={busy ? 'Please wait…' : account ? 'Log in' : 'Create profile'} disabled={busy} onPress={submit} />
             </View>}
@@ -537,6 +745,9 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  calendar: { flexDirection: 'row', flexWrap: 'wrap' },
+  calendarCell: { width: '14.28%', minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
+  calendarActive: { backgroundColor: colors.blush },
   screen: { flex: 1, backgroundColor: colors.paper },
   fill: { flex: 1 },
   scroll: { paddingHorizontal: 18, paddingTop: 20, paddingBottom: 44 },

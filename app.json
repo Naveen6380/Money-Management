@@ -8,6 +8,9 @@
     "android": {
       "package": "com.monthwise.budget",
       "predictiveBackGestureEnabled": false
-    }
+    },
+    "plugins": [
+      "expo-secure-store"
+    ]
   }
 }

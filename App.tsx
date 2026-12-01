@@ -3,7 +3,9 @@ import { StatusBar } from 'expo-status-bar';
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { categories, Category, emptyLedger, emptyPlan, Expense, Ledger, localDate, moveMonth, parseMoney, sampleLedger, validDate } from './budget';
+import { categories, Category, emptyLedger, emptyPlan, Expense, Ledger, localDate, moveMonth, parseMoney, validDate } from './budget';
+
+import { Account, createAccount, getAccount, saveAccount, verifyAccount } from './account';
 
 const storageKey = 'money-management:ledger:v1';
 const createExpenseId = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -69,16 +71,16 @@ function Progress({ ratio, color, motion, label, hero = false, emoji, previousRa
   </View>;
 }
 
-function Dashboard() {
+function Dashboard({ account, onUpdate, onLogout }: { account: Account; onUpdate: (account: Account) => void; onLogout: () => void }) {
   const { width } = useWindowDimensions();
   const [ledger, setLedger] = useState<Ledger>(emptyLedger);
-  const [sample, setSample] = useState(false);
-  const [demoLedger, setDemoLedger] = useState<Ledger>(emptyLedger);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
-  const [month, setMonth] = useState(() => localDate().slice(0, 7));
-  const [panel, setPanel] = useState<'overview' | 'plan' | 'expense' | 'emoji'>('overview');
+  const month = localDate().slice(0, 7);
+  const [historyMonth, setHistoryMonth] = useState('');
+  const [profileName, setProfileName] = useState(account.name);
+  const [panel, setPanel] = useState<'overview' | 'plan' | 'expense' | 'emoji' | 'profile' | 'settings' | 'history' | 'historyMonth'>('overview');
   const [emojiCategory, setEmojiCategory] = useState<Category>('Transportation');
   const [emoji, setEmoji] = useState('');
   const [previousExpenses, setPreviousExpenses] = useState<Expense[]>();
@@ -120,7 +122,7 @@ function Dashboard() {
     });
     animation.start();
     return () => animation.stop();
-  }, [month, panel, sample, motion, transition]);
+  }, [panel, motion, transition]);
 
   useEffect(() => {
     AsyncStorage.getItem(storageKey).then(saved => {
@@ -129,7 +131,8 @@ function Dashboard() {
     }).catch(() => setError('Could not load your saved expenses. Reopen the app to try again.'));
   }, []);
 
-  const visible = sample ? demoLedger : ledger;
+  const visible = ledger;
+  const savedMonths = [...new Set([...Object.keys(ledger.plans), ...ledger.expenses.map(item => item.date.slice(0, 7))])].sort().reverse();
   const availableCategories = orderedCategories(visible.customCategories);
   const plan = visible.plans[month] ?? emptyPlan;
   const previousMonth = moveMonth(month, -1);
@@ -137,7 +140,7 @@ function Dashboard() {
   const expenses = visible.expenses.filter(item => item.date.startsWith(month + '-'))
     .sort((left, right) => right.date.localeCompare(left.date));
   const spent = expenses.reduce((total, item) => total + item.amount, 0);
-  const monthLabel = new Date(month + '-01T12:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+  const monthLabel = formatMonth(month);
 
   function show(next: typeof panel) {
     setPreviousExpenses(undefined);
@@ -152,12 +155,8 @@ function Dashboard() {
     saving.current = true;
     setBusy(true);
     try {
-      if (sample) {
-        setDemoLedger(next);
-      } else {
-        await AsyncStorage.setItem(storageKey, JSON.stringify(next));
-        setLedger(next);
-      }
+      await AsyncStorage.setItem(storageKey, JSON.stringify(next));
+      setLedger(next);
       show('overview');
       if (panel === 'expense') setPreviousExpenses(expenses);
       setNotice(panel === 'emoji' ? 'Category emoji saved.' : panel === 'plan' ? 'Monthly plan saved.' : editing ? 'Expense updated.' : 'Expense added.');
@@ -250,7 +249,7 @@ function Dashboard() {
   async function saveExpense() {
     const parsed = parseMoney(amount);
     if (!parsed) return setError('Enter an amount above ₹0 with up to two decimal places.');
-    if (!validDate(date) || !date.startsWith(month + '-')) return setError('Use a valid date in ' + monthLabel + ' in YYYY-MM-DD format.');
+    if (!validDate(date) || date.slice(0, 7) > month) return setError('Enter a valid date in YYYY-MM-DD format, in this month or earlier.');
     const nextCategories = newCategories(categoryName);
     if (!nextCategories) return;
     const selectedCategory = categoryName.trim() ? nextCategories[nextCategories.length - 1] : category;
@@ -266,23 +265,12 @@ function Dashboard() {
         <View style={styles.content}>
           <View style={[styles.row, styles.header]}>
             <View style={[styles.row, styles.brand]}><View style={styles.logo}><Text style={styles.logoText}>₹</Text></View><Text style={styles.name}>Monthwise</Text></View>
-            {ready && panel === 'overview' && <Action label={sample ? 'My ledger' : 'Sample data'} secondary onPress={() => {
-              if (!sample) setDemoLedger(sampleLedger(month));
-              setPreviousExpenses(undefined);
-              setNotice('');
-              setSample(!sample);
-            }} />}
+            {ready && panel === 'overview' && <Action label="Profile" secondary onPress={() => show('profile')} />}
           </View>
           <Animated.View style={[styles.panel, { opacity: transition.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1] }),
             transform: [{ translateY: transition.interpolate({ inputRange: [0, 1], outputRange: [7, 0] }) }] }]}>
           {!ready ? <Text style={styles.body}>{error || 'Loading your ledger…'}</Text> : panel === 'overview' ? <>
-            <View style={styles.row}>
-              <Text style={styles.title}>{monthLabel}</Text>
-              <View style={styles.buttons}>
-                <Pressable accessibilityLabel="Previous month" accessibilityRole="button" style={styles.arrow} onPress={() => { setNotice(''); setPreviousExpenses(undefined); setMonth(moveMonth(month, -1)); }}><Text style={styles.arrowText}>‹</Text></Pressable>
-                <Pressable accessibilityLabel="Next month" accessibilityRole="button" style={styles.arrow} onPress={() => { setNotice(''); setPreviousExpenses(undefined); setMonth(moveMonth(month, 1)); }}><Text style={styles.arrowText}>›</Text></Pressable>
-              </View>
-            </View>
+            <Text style={styles.title}>{monthLabel}</Text>
             <View style={styles.hero}>
               <View pointerEvents="none" style={styles.halo} />
               <View pointerEvents="none" style={[styles.halo, styles.innerHalo]} />
@@ -299,8 +287,7 @@ function Dashboard() {
                 )}
               </View>
             </View>
-            {sample && <Text style={styles.body}>Sample data. Edits here are temporary.</Text>}
-            {!sample && !plan.budget && !expenses.length && <Text style={styles.body}>Set a monthly plan to track your budget, or try Sample data first.</Text>}
+            {!plan.budget && !expenses.length && <Text style={styles.body}>Set a monthly plan to track your budget.</Text>}
             <View style={styles.primaryActions}>
               <View style={styles.mainAction}><Action label="+ Add expense" onPress={() => openExpense()} /></View>
               <Action label="Monthly plan" secondary onPress={openPlan} />
@@ -349,6 +336,57 @@ function Dashboard() {
                 <Text style={styles.label}>{money(item.amount)}</Text>
               </Pressable>)}
             </View>
+            </View>
+          </> : panel === 'profile' ? <>
+            <View style={styles.row}><Text style={styles.title}>Profile</Text><Action label="Dashboard" secondary onPress={() => show('overview')} /></View>
+            <View style={styles.card}>
+              <Text style={styles.heading}>{account.name}</Text>
+              <Text style={styles.body}>@{account.username}</Text>
+              <Action label="Settings" secondary onPress={() => { setProfileName(account.name); show('settings'); }} />
+              <Action label="History" secondary onPress={() => show('history')} />
+            </View>
+          </> : panel === 'settings' ? <>
+            <View style={styles.row}><Text style={styles.title}>Settings</Text><Action label="Back to profile" secondary disabled={busy} onPress={() => show('profile')} /></View>
+            <View style={styles.card}>
+              <Field label="Display name" value={profileName} onChange={setProfileName} />
+              <Action label="Save profile" disabled={busy || !profileName.trim()} onPress={async () => {
+                if (saving.current) return;
+                if (profileName.trim().length > 60) { setError('Use up to 60 characters for your display name.'); return; }
+                saving.current = true;
+                setBusy(true);
+                try {
+                  const updated = { ...account, name: profileName.trim() };
+                  await saveAccount(updated);
+                  onUpdate(updated);
+                  show('profile');
+                } catch { setError('Could not save your profile. Please try again.'); }
+                finally { saving.current = false; setBusy(false); }
+              }} />
+              <Action label="Log out" secondary disabled={busy} onPress={onLogout} />
+              {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+            </View>
+          </> : panel === 'history' ? <>
+            <View style={styles.row}><Text style={styles.title}>History</Text><Action label="Back to profile" secondary onPress={() => show('profile')} /></View>
+            <View style={styles.card}>
+              {!savedMonths.length && <Text style={styles.body}>Your saved months will appear here.</Text>}
+              {savedMonths.map(key => <Action key={key} label={formatMonth(key)} secondary onPress={() => { setHistoryMonth(key); show('historyMonth'); }} />)}
+            </View>
+          </> : panel === 'historyMonth' ? <>
+            <View style={styles.row}><Text style={styles.title}>{formatMonth(historyMonth)}</Text><Action label="Back to history" secondary onPress={() => show('history')} /></View>
+            <View style={styles.card}>
+              {!ledger.expenses.some(item => item.date.startsWith(historyMonth + '-')) && <Text style={styles.body}>No expenses recorded in this month.</Text>}
+              {availableCategories.map(key => {
+                const items = ledger.expenses.filter(item => item.category === key && item.date.startsWith(historyMonth + '-'))
+                  .sort((left, right) => right.date.localeCompare(left.date));
+                if (!items.length) return null;
+                return <View key={key} style={styles.category}>
+                  <View style={styles.row}><Text style={styles.heading}>{key}</Text><Text style={styles.label}>{money(items.reduce((sum, item) => sum + item.amount, 0))}</Text></View>
+                  {items.map(item => <View key={item.id} style={[styles.row, styles.expense]}>
+                    <View style={styles.expenseDescription}><Text style={styles.label}>{item.note || key}</Text><Text style={styles.small}>{item.date}</Text></View>
+                    <Text style={styles.label}>{money(item.amount)}</Text>
+                  </View>)}
+                </View>;
+              })}
             </View>
           </> : panel === 'emoji' ? <>
             <View style={styles.row}>
@@ -421,8 +459,81 @@ function Dashboard() {
   </SafeAreaView>;
 }
 
+function formatMonth(month: string) {
+  return new Date(month + '-01T12:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+}
+
+function AccountGate() {
+  const [account, setAccount] = useState<Account | null>();
+  const [signedIn, setSignedIn] = useState(false);
+  const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    getAccount().then(setAccount).catch(() => setError('Could not open secure storage. Reopen Monthwise to retry.'));
+  }, []);
+
+  async function submit() {
+    if (submitting.current || account === undefined) return;
+    const handle = username.trim().toLowerCase();
+    if (!account && (!name.trim() || name.trim().length > 60 || !/^[a-z0-9_.-]{3,30}$/.test(handle) || password.length < 8 || password.length > 128)) {
+      setError('Enter a display name, a username of 3–30 letters, digits, dots, underscores or hyphens, and a password of 8–128 characters.');
+      return;
+    }
+    if (account && (!handle || !password || password.length > 128)) {
+      setError('Enter your username and password.');
+      return;
+    }
+    submitting.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      if (!account) setAccount(await createAccount(name.trim(), handle, password));
+      else if (!await verifyAccount(account, handle, password)) {
+        setError('Username or password is incorrect.');
+        return;
+      }
+      setPassword('');
+      setSignedIn(true);
+    } catch { setError('Could not complete sign-in. Please try again.'); }
+    finally { submitting.current = false; setBusy(false); }
+  }
+
+  if (signedIn && account) {
+    return <Dashboard account={account} onUpdate={setAccount} onLogout={() => { setPassword(''); setSignedIn(false); }} />;
+  }
+
+  return <SafeAreaView style={styles.screen}>
+    <StatusBar style="dark" />
+    <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
+        <View style={styles.content}>
+          <Text style={styles.title}>Monthwise</Text>
+          {account === undefined ? <Text style={styles.body}>{error || 'Opening Monthwise…'}</Text> :
+            <View style={styles.card}>
+              <Text style={styles.heading}>{account ? 'Log in' : 'Create your profile'}</Text>
+              {!account && <Field label="Display name" value={name} onChange={setName} />}
+              <Text style={styles.label}>Username</Text>
+              <TextInput accessibilityLabel="Username" style={styles.input} autoCapitalize="none" autoCorrect={false}
+                maxLength={30} value={username} onChangeText={setUsername} />
+              <Text style={styles.label}>Password</Text>
+              <TextInput accessibilityLabel="Password" style={styles.input} secureTextEntry autoCapitalize="none"
+                maxLength={128} value={password} onChangeText={setPassword} />
+              {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+              <Action label={busy ? 'Please wait…' : account ? 'Log in' : 'Create profile'} disabled={busy} onPress={submit} />
+            </View>}
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  </SafeAreaView>;
+}
+
 export default function App() {
-  return <SafeAreaProvider><Dashboard /></SafeAreaProvider>;
+  return <SafeAreaProvider><AccountGate /></SafeAreaProvider>;
 }
 
 const styles = StyleSheet.create({

@@ -28,20 +28,3 @@ export function validDate(value: string) {
   const [year, month, day] = value.split('-').map(Number);
   return year >= 1900 && localDate(new Date(year, month - 1, day)) === value;
 }
-
-export function sampleLedger(month: string): Ledger {
-  return {
-    plans: {
-      [month]: {
-        income: 4500000, budget: 3000000,
-        limits: { Transportation: 300000, Food: 800000, Bills: 1200000, Shopping: 400000, Other: 300000 },
-      },
-    },
-    expenses: [
-      { id: 'sample-1', amount: 84000, category: 'Food', note: 'Weekly groceries', date: month + '-03' },
-      { id: 'sample-2', amount: 12000, category: 'Transportation', note: 'Bus fare', date: month + '-03' },
-      { id: 'sample-3', amount: 540000, category: 'Bills', note: 'Electricity and internet', date: month + '-04' },
-      { id: 'sample-4', amount: 28000, category: 'Transportation', note: 'Ride home', date: month + '-04' },
-    ],
-  };
-}

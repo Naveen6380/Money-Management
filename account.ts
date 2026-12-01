@@ -24,9 +24,13 @@ export async function saveAccount(account: Account) {
   await SecureStore.setItemAsync(key, JSON.stringify(account));
 }
 
-export async function createAccount(name: string, username: string, password: string) {
+export async function buildAccount(name: string, username: string, password: string) {
   const salt = await getRandomBytesAsync(16);
-  const account = { name, username, salt: bytesToHex(salt), verifier: await derive(password, salt) };
+  return { name, username, salt: bytesToHex(salt), verifier: await derive(password, salt) };
+}
+
+export async function createAccount(name: string, username: string, password: string) {
+  const account = await buildAccount(name, username, password);
   await saveAccount(account);
   return account;
 }

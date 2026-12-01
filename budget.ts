@@ -1,9 +1,10 @@
 export const categories = ['Transportation', 'Food', 'Bills', 'Shopping', 'Other'] as const;
 export type Category = string;
-export type Expense = { id: string; amount: number; category: Category; note: string; date: string };
+export type Expense = { id: string; amount: number; category: Category; note: string; date: string; paidTo?: string };
 export type Plan = { income: number; budget: number; limits: Partial<Record<Category, number>> };
 export type Goal = { id: string; name: string; target: number; saved: number; monthlyTarget?: number; deposits?: { month: string; amount: number }[] };
-export type Ledger = { plans: Record<string, Plan>; expenses: Expense[]; customCategories?: Category[]; categoryEmojis?: Record<string, string>; goals?: Goal[] };
+export type Borrowing = { id: string; lender: string; reason: string; amount: number; date: string };
+export type Ledger = { plans: Record<string, Plan>; expenses: Expense[]; customCategories?: Category[]; categoryEmojis?: Record<string, string>; goals?: Goal[]; borrowings?: Borrowing[] };
 export const emptyPlan: Plan = { income: 0, budget: 0, limits: {} };
 export const emptyLedger: Ledger = { plans: {}, expenses: [] };
 
